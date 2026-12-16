@@ -1,0 +1,21 @@
+[package]
+name = "statorb-py"
+description = "PyO3 Python extension module for statorb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "_statorb"
+crate-type = ["cdylib"]
+
+[dependencies]
+statorb-core.workspace = true
+statorb-ephem.workspace = true
+statorb-dynamics.workspace = true
+statorb-io.workspace = true
+statorb-inversion.workspace = true
+pyo3.workspace = true
+numpy.workspace = true
+rayon.workspace = true

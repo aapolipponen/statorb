@@ -1,0 +1,43 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it along with the foundational statistical orbital inversion papers."
+title: "statorb: Modern Statistical & Bayesian Solar System Orbit Determination"
+version: 0.1.0
+date-released: 2026-12-16
+license: MIT
+authors:
+  - family-names: Lipponen
+    given-names: Aapo
+    orcid: "https://orcid.org/0009-0009-4613-2969"
+references:
+  - type: article
+    title: "OpenOrb: Open-source asteroid orbit computation software including statistical ranging"
+    authors:
+      - family-names: Granvik
+        given-names: Mikael
+      - family-names: Virtanen
+        given-names: Jenni
+      - family-names: Oszkiewicz
+        given-names: Dagmara
+      - family-names: Muinonen
+        given-names: Karri
+    journal: "Meteoritics & Planetary Science"
+    volume: 44
+    issue: 12
+    start: 1853
+    end: 1861
+    year: 2009
+  - type: article
+    title: "Statistical Ranging of Asteroid Orbits"
+    authors:
+      - family-names: Virtanen
+        given-names: Jenni
+      - family-names: Muinonen
+        given-names: Karri
+      - family-names: Bowell
+        given-names: Edward
+    journal: "Icarus"
+    volume: 154
+    issue: 2
+    start: 412
+    end: 431
+    year: 2001

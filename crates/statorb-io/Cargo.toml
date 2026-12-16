@@ -1,0 +1,13 @@
+[package]
+name = "statorb-io"
+description = "MPC80, ADES PSV/XML, Gaia SSO CSV, DES, and astrometric weighting parsers for statorb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+statorb-core.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true

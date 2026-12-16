@@ -1,0 +1,11 @@
+[package]
+name = "statorb-core"
+description = "Core astrodynamics types, timescales, frames, and orbital elements for statorb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true

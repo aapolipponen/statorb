@@ -1,0 +1,61 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "statorb"
+version = "0.1.0"
+description = "Modern Rust-accelerated statistical and Bayesian Solar System orbit determination"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Aapo Lipponen" }]
+keywords = [
+    "astronomy",
+    "astrodynamics",
+    "orbit-determination",
+    "asteroids",
+    "ephemeris",
+    "bayesian-inference",
+    "celestial-mechanics",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Astronomy",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.urls]
+Homepage = "https://github.com/aapolipponen/statorb"
+Repository = "https://github.com/aapolipponen/statorb"
+Issues = "https://github.com/aapolipponen/statorb/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "scipy>=1.11",
+]
+cli = [
+    "typer>=0.12",
+]
+
+[project.scripts]
+statorb = "statorb.cli:main"
+
+[tool.maturin]
+manifest-path = "crates/statorb-py/Cargo.toml"
+python-source = "python"
+module-name = "statorb._statorb"
+features = ["pyo3/extension-module"]
