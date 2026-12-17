@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ad;
 pub mod analysis;
 pub mod constants;
 pub mod elements;

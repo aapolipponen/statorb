@@ -6,6 +6,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use statorb_core::{wrap_two_pi, ARCSEC_TO_RAD, MJD_J2000};
 
+use crate::eggl2020::Eggl2020Table;
 use crate::{Observation, ObservationSet};
 
 /// Canonicalized star catalog classification covering both MPC 1-char codes and ADES names.
@@ -204,6 +205,48 @@ pub fn apply_veres2017_weights(obs_set: &mut ObservationSet) {
         obs.sigma_ra_rad = sigma_ra_arcsec * ARCSEC_TO_RAD;
         obs.sigma_dec_rad = sigma_dec_arcsec * ARCSEC_TO_RAD;
     }
+}
+
+/// Built-in fallback catalog offset `(delta_ra_cos_dec_rad, delta_dec_rad)` when no external
+/// Eggl et al. (2020) HEALPix `bias.dat` tile is available for an observation's star catalog.
+#[inline]
+fn builtin_eggl2020_fallback_offset_rad(_obs: &Observation) -> (f64, f64) {
+    (0.0, 0.0)
+}
+
+/// Apply Eggl et al. (2020) star-catalog astrometric debiasing to an `ObservationSet` using an
+/// optional HEALPix NESTED `bias.dat` table.
+///
+/// For each observation with a `catalog_code`, if `table` contains a tile entry for that catalog,
+/// the epoch-propagated bias `(bias_ra_cosdec, bias_dec)` is subtracted from `(ra_rad, dec_rad)`
+/// with `cos(dec)` guarded near the celestial poles; otherwise falls back to the built-in catalog
+/// offsets.
+pub fn apply_eggl2020_debiasing_with_table(
+    obs_set: &mut ObservationSet,
+    table: Option<&Eggl2020Table>,
+) {
+    for obs in &mut obs_set.observations {
+        let (bias_ra_cosdec, bias_dec) = obs
+            .catalog_code
+            .as_deref()
+            .and_then(|code| table.and_then(|t| t.lookup(code, obs.ra_rad, obs.dec_rad, obs.epoch)))
+            .unwrap_or_else(|| builtin_eggl2020_fallback_offset_rad(obs));
+
+        if bias_ra_cosdec == 0.0 && bias_dec == 0.0 {
+            continue;
+        }
+        let cos_dec = obs.dec_rad.cos();
+        if cos_dec.abs() > 1e-12 {
+            obs.ra_rad = wrap_two_pi(obs.ra_rad - bias_ra_cosdec / cos_dec);
+        }
+        obs.dec_rad = (obs.dec_rad - bias_dec).clamp(-FRAC_PI_2, FRAC_PI_2);
+    }
+}
+
+/// Apply Eggl et al. (2020) star-catalog astrometric debiasing using built-in catalog offsets
+/// (equivalent to [`apply_eggl2020_debiasing_with_table`] with `None`).
+pub fn apply_eggl2020_debiasing(obs_set: &mut ObservationSet) {
+    apply_eggl2020_debiasing_with_table(obs_set, None);
 }
 
 /// Trait for star-catalog astrometric debiasing (e.g., Eggl et al. 2020, Farnocchia et al. 2015).

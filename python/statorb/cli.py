@@ -1,4 +1,4 @@
-"""Zero-dependency CLI for statorb (info, cite, convert, ranging, lsl, ephemeris)."""
+"""Zero-dependency CLI for statorb (info, cite, convert, fetch, ranging, lsl, ephemeris)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Sequence
 import numpy as np
 
 import statorb
+from statorb import data as statorb_data
 
 
 def _build_ctx(spk: str | None, obscode: str | None) -> statorb.EphemerisContext:
@@ -56,6 +57,44 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
 def _cmd_cite(_args: argparse.Namespace) -> int:
     statorb.cite(print_bibtex=True)
+    return 0
+
+
+def _cmd_fetch(args: argparse.Namespace) -> int:
+    selected_any = any(
+        [
+            args.de440s,
+            args.obscodes,
+            args.eop,
+            args.asteroids,
+            args.biases,
+            args.all,
+        ]
+    )
+    want_de440s = args.all or args.de440s or not selected_any
+    want_obscodes = args.all or args.obscodes or not selected_any
+    want_eop = args.all or args.eop
+    want_asteroids = args.all or args.asteroids
+    want_biases = args.all or args.biases
+
+    cache = Path(args.cache_dir).expanduser() if args.cache_dir else None
+    results: dict[str, str] = {}
+
+    if want_de440s:
+        results["de440s"] = str(statorb_data.fetch_de440s(force=args.force, cache=cache))
+    if want_obscodes:
+        results["obscodes"] = str(statorb_data.fetch_obscodes(force=args.force, cache=cache))
+    if want_eop:
+        results["eop"] = str(statorb_data.fetch_iers_eop(force=args.force, cache=cache))
+    if want_asteroids:
+        results["asteroids"] = str(statorb_data.fetch_sb441_n16(force=args.force, cache=cache))
+    if want_biases:
+        results["biases"] = str(
+            statorb_data.fetch_eggl2020_biases(force=args.force, cache=cache)
+        )
+
+    for key, path_str in results.items():
+        print(f"{key}: {path_str}")
     return 0
 
 
@@ -235,6 +274,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_cite = sub.add_parser("cite", help="Print BibTeX citations for statorb and methods")
     p_cite.set_defaults(func=_cmd_cite)
+
+    p_fetch = sub.add_parser(
+        "fetch",
+        help="Download and cache JPL SPK ephemerides, MPC observatories, EOP, and debiasing tables",
+    )
+    p_fetch.add_argument("--de440s", action="store_true", help="Fetch JPL DE440s planetary SPK kernel")
+    p_fetch.add_argument("--obscodes", action="store_true", help="Fetch MPC observatory catalog (OBSCODE.dat)")
+    p_fetch.add_argument("--eop", action="store_true", help="Fetch IERS Earth Orientation Parameters (finals2000A.all)")
+    p_fetch.add_argument("--asteroids", action="store_true", help="Fetch JPL SB441-N16 massive asteroid SPK kernel")
+    p_fetch.add_argument("--biases", action="store_true", help="Fetch Eggl et al. (2020) astrometric bias table")
+    p_fetch.add_argument("--all", action="store_true", help="Fetch all kernels, catalogs, EOP, and debiasing tables")
+    p_fetch.add_argument("--force", action="store_true", help="Re-download files even if already cached")
+    p_fetch.add_argument("--cache-dir", default=None, help="Override cache directory path")
+    p_fetch.set_defaults(func=_cmd_fetch)
 
     p_conv = sub.add_parser("convert", help="Convert astrometry between MPC80, ADES PSV, and ADES XML")
     p_conv.add_argument("input", help="Input astrometry file path")

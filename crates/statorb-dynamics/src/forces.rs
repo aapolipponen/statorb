@@ -13,8 +13,9 @@
 //! * Marsden, Sekanina & Yeomans (1973) symmetric non-gravitational acceleration with the
 //!   water-ice sublimation law `g(r)`.
 
+use serde::{Deserialize, Serialize};
 use statorb_core::constants::{AU_KM, C_AU_DAY, GM_EARTH, GM_SUN};
-use statorb_core::{Epoch, Frame, Result, Vec3};
+use statorb_core::{Epoch, Frame, Mat3, Result, Vec3};
 use statorb_ephem::{Body, PlanetaryEphemeris, SpkEphemeris};
 
 use crate::{ForceConfig, ForceModel};
@@ -94,11 +95,15 @@ pub fn central_acceleration_and_partials(mu: f64, r: Vec3) -> (Vec3, M3) {
     (a, g)
 }
 
+/// Earth unnormalised zonal harmonic `J2` (dimensionless) used by every Earth-oblateness model.
+pub const J2_EARTH: f64 = 1.082_626_68e-3;
+
+/// Earth equatorial reference radius (AU) matching [`J2_EARTH`].
+pub const R_EARTH_AU: f64 = 6_378.136_3 / AU_KM;
+
 /// Earth J2 oblateness quadrupole acceleration & exact 3x3 gradient for close Earth flybys (< 0.05 AU).
 /// `d = pos - r_earth`, `pole` = Earth north spin unit vector in integration frame.
 pub fn earth_j2_acceleration_and_partials(pos: Vec3, r_earth: Vec3, pole: Vec3) -> (Vec3, M3) {
-    const J2_EARTH: f64 = 1.082_626_68e-3;
-    const R_EARTH_AU: f64 = 6_378.136_3 / AU_KM;
     let d = pos - r_earth;
     let r2 = d.norm_sq();
     if r2 < 1e-16 {
@@ -205,6 +210,18 @@ pub mod marsden {
     pub const K: f64 = 4.6142;
 }
 
+/// Radial scaling law `g(r)` for non-gravitational acceleration
+/// `a = g(r) (A1 r_hat + A2 t_hat + A3 n_hat)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NonGravModel {
+    /// Marsden, Sekanina & Yeomans (1973) water-ice sublimation law (comets).
+    #[default]
+    CometaryMarsden,
+    /// Inverse-square law `g(r) = (1 AU / r)^2` (Yarkovsky / SRP for asteroids such as Bennu,
+    /// Apophis, and 1I/'Oumuamua).
+    YarkovskyInverseR2,
+}
+
 /// Marsden `g(r) = alpha (r/r0)^-m (1 + (r/r0)^n)^-k` and its derivative `dg/dr`.
 pub fn marsden_g(r: f64) -> (f64, f64) {
     use marsden::*;
@@ -215,10 +232,50 @@ pub fn marsden_g(r: f64) -> (f64, f64) {
     (g, dg)
 }
 
-/// Marsden et al. (1973) non-gravitational acceleration
-/// `a = g(r) (A1 r_hat + A2 t_hat + A3 n_hat)` with `n_hat = (r x v)/|r x v|`,
-/// `t_hat = n_hat x r_hat`, and exact partials `(a, da/dr, da/dv)`.
-pub fn nongrav_acceleration_and_partials(
+/// Non-gravitational radial scaling law `g(r)` and its radial derivative `dg/dr`
+/// for the selected [`NonGravModel`].
+pub fn nongrav_g(model: NonGravModel, r: f64) -> (f64, f64) {
+    match model {
+        NonGravModel::CometaryMarsden => marsden_g(r),
+        NonGravModel::YarkovskyInverseR2 => {
+            let inv_r = 1.0 / r;
+            let inv_r2 = inv_r * inv_r;
+            (inv_r2, -2.0 * inv_r2 * inv_r)
+        }
+    }
+}
+
+/// Exact 3x3 parameter partial matrix `da / d(A1, A2, A3)` (column `k` is `da / dA_{k+1}`)
+/// for `a = g(r) (A1 r_hat + A2 t_hat + A3 n_hat)` under `model`.
+pub fn nongrav_param_partials_model(model: NonGravModel, r: Vec3, v: Vec3) -> M3 {
+    let rn = r.norm();
+    if rn == 0.0 || !rn.is_finite() {
+        return Z3;
+    }
+    let rh = r / rn;
+    let (g, _) = nongrav_g(model, rn);
+    let h = r.cross(v);
+    let hn = h.norm();
+    let (th, nh) = if hn > 0.0 && hn.is_finite() {
+        let nh = h / hn;
+        (nh.cross(rh), nh)
+    } else {
+        (Vec3::ZERO, Vec3::ZERO)
+    };
+    let mut m = Z3;
+    for i in 0..3 {
+        m[i][0] = g * rh.0[i];
+        m[i][1] = g * th.0[i];
+        m[i][2] = g * nh.0[i];
+    }
+    m
+}
+
+/// Non-gravitational acceleration `a = g(r) (A1 r_hat + A2 t_hat + A3 n_hat)` with
+/// `n_hat = (r x v)/|r x v|`, `t_hat = n_hat x r_hat`, and exact partials `(a, da/dr, da/dv)`
+/// for the selected [`NonGravModel`].
+pub fn nongrav_acceleration_and_partials_model(
+    model: NonGravModel,
     a1: f64,
     a2: f64,
     a3: f64,
@@ -227,7 +284,7 @@ pub fn nongrav_acceleration_and_partials(
 ) -> (Vec3, M3, M3) {
     let rn = r.norm();
     let rh = r / rn;
-    let (g, dg) = marsden_g(rn);
+    let (g, dg) = nongrav_g(model, rn);
     let h = r.cross(v);
     let hn = h.norm();
     let drh_dr = {
@@ -281,6 +338,19 @@ pub fn nongrav_acceleration_and_partials(
     axpy(&mut dv, g * a2, &dt_dv);
     axpy(&mut dv, g * a3, &dn_dv);
     (a, dr, dv)
+}
+
+/// Marsden et al. (1973) non-gravitational acceleration
+/// `a = g(r) (A1 r_hat + A2 t_hat + A3 n_hat)` with `n_hat = (r x v)/|r x v|`,
+/// `t_hat = n_hat x r_hat`, and exact partials `(a, da/dr, da/dv)`.
+pub fn nongrav_acceleration_and_partials(
+    a1: f64,
+    a2: f64,
+    a3: f64,
+    r: Vec3,
+    v: Vec3,
+) -> (Vec3, M3, M3) {
+    nongrav_acceleration_and_partials_model(NonGravModel::CometaryMarsden, a1, a2, a3, r, v)
 }
 
 /// Additional massive perturber not covered by [`Body`] (e.g. a large asteroid).
@@ -455,6 +525,12 @@ impl<'a> NBodyForceModel<'a> {
             || self.config.non_grav_a3 != 0.0
     }
 
+    /// Exact 3x3 parameter partial matrix `da / d(A1, A2, A3)` (column `k` is `da / dA_{k+1}`)
+    /// for the configured [`NonGravModel`].
+    pub fn non_grav_param_partials(&self, pos: Vec3, vel: Vec3) -> M3 {
+        nongrav_param_partials_model(self.config.non_grav_model, pos, vel)
+    }
+
     fn eval(&self, epoch: Epoch, pos: Vec3, vel: Vec3) -> Result<(Vec3, M3, M3)> {
         let (mut a, mut dr) = central_acceleration_and_partials(self.mu_sun, pos);
         let mut dv = Z3;
@@ -490,7 +566,8 @@ impl<'a> NBodyForceModel<'a> {
         }
         if self.has_nongrav() {
             let c = &self.config;
-            let (an, nr, nv) = nongrav_acceleration_and_partials(
+            let (an, nr, nv) = nongrav_acceleration_and_partials_model(
+                c.non_grav_model,
                 c.non_grav_a1,
                 c.non_grav_a2,
                 c.non_grav_a3,
@@ -538,7 +615,8 @@ impl ForceModel for NBodyForceModel<'_> {
         }
         if self.has_nongrav() {
             let c = &self.config;
-            a += nongrav_acceleration_and_partials(
+            a += nongrav_acceleration_and_partials_model(
+                c.non_grav_model,
                 c.non_grav_a1,
                 c.non_grav_a2,
                 c.non_grav_a3,
@@ -557,6 +635,17 @@ impl ForceModel for NBodyForceModel<'_> {
         vel: Vec3,
     ) -> Result<(Vec3, M3, M3)> {
         self.eval(epoch, pos, vel)
+    }
+
+    fn accel_and_param_partials(
+        &self,
+        epoch: Epoch,
+        pos: Vec3,
+        vel: Vec3,
+    ) -> Result<(Vec3, Mat3, Mat3, M3)> {
+        let (a, dr, dv) = self.eval(epoch, pos, vel)?;
+        let dp = self.non_grav_param_partials(pos, vel);
+        Ok((a, Mat3(dr), Mat3(dv), dp))
     }
 }
 
@@ -681,16 +770,58 @@ mod tests {
 
     #[test]
     fn nongrav_partials_match_finite_differences() {
-        for (r, v) in test_states() {
-            let (a1, a2, a3) = (2.3e-8, -1.1e-9, 4.0e-10);
-            let (_, dr, dv) = nongrav_acceleration_and_partials(a1, a2, a3, r, v);
-            let f = |rr: Vec3, vv: Vec3| nongrav_acceleration_and_partials(a1, a2, a3, rr, vv).0;
-            let (fr, fv) = fd_partials(&f, r, v);
-            assert!(rel_err(&dr, &fr) < 1e-8, "NG da/dr {:e}", rel_err(&dr, &fr));
-            assert!(rel_err(&dv, &fv) < 1e-8, "NG da/dv {:e}", rel_err(&dv, &fv));
+        for model in [
+            NonGravModel::CometaryMarsden,
+            NonGravModel::YarkovskyInverseR2,
+        ] {
+            for (r, v) in test_states() {
+                let (a1, a2, a3) = (2.3e-8, -1.1e-9, 4.0e-10);
+                let (_, dr, dv) = nongrav_acceleration_and_partials_model(model, a1, a2, a3, r, v);
+                let f = |rr: Vec3, vv: Vec3| {
+                    nongrav_acceleration_and_partials_model(model, a1, a2, a3, rr, vv).0
+                };
+                let (fr, fv) = fd_partials(&f, r, v);
+                assert!(
+                    rel_err(&dr, &fr) < 1e-8,
+                    "{model:?} NG da/dr {:e}",
+                    rel_err(&dr, &fr)
+                );
+                assert!(
+                    rel_err(&dv, &fv) < 1e-8,
+                    "{model:?} NG da/dv {:e}",
+                    rel_err(&dv, &fv)
+                );
+
+                // Parameter partials da/d(A1, A2, A3)
+                let dp = nongrav_param_partials_model(model, r, v);
+                let h = 1e-9;
+                let mut fd_dp = Z3;
+                for k in 0..3 {
+                    let mut ap = [a1, a2, a3];
+                    let mut am = [a1, a2, a3];
+                    ap[k] += h;
+                    am[k] -= h;
+                    let vp =
+                        nongrav_acceleration_and_partials_model(model, ap[0], ap[1], ap[2], r, v).0;
+                    let vm =
+                        nongrav_acceleration_and_partials_model(model, am[0], am[1], am[2], r, v).0;
+                    let d = (vp - vm) / (2.0 * h);
+                    for i in 0..3 {
+                        fd_dp[i][k] = d.0[i];
+                    }
+                }
+                assert!(
+                    rel_err(&dp, &fd_dp) < 1e-8,
+                    "{model:?} NG da/dA {:e}",
+                    rel_err(&dp, &fd_dp)
+                );
+            }
         }
         let (g1, _) = marsden_g(1.0);
         assert!((g1 - 1.0).abs() < 1e-6, "g(1 AU) = {g1}");
+        let (gy, dgy) = nongrav_g(NonGravModel::YarkovskyInverseR2, 2.0);
+        assert!((gy - 0.25).abs() < 1e-15);
+        assert!((dgy + 0.25).abs() < 1e-15);
     }
 
     #[test]
@@ -709,6 +840,7 @@ mod tests {
             non_grav_a1: 1e-8,
             non_grav_a2: 3e-9,
             non_grav_a3: -2e-10,
+            non_grav_model: NonGravModel::CometaryMarsden,
         };
         let model = NBodyForceModel::new(&eph, cfg, Frame::Ecliptic);
         let epoch = Epoch::J2000.add_days(123.4);
@@ -869,6 +1001,7 @@ mod tests {
             non_grav_a1: 0.0,
             non_grav_a2: 0.0,
             non_grav_a3: 0.0,
+            non_grav_model: NonGravModel::CometaryMarsden,
         };
         let ast_refs: Vec<&dyn MassivePerturber> =
             pert.iter().map(|p| p as &dyn MassivePerturber).collect();

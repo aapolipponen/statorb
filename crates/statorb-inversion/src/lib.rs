@@ -6,10 +6,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bplane;
+pub mod joint_mass;
 pub mod linking;
 pub mod lsq;
+pub mod lsq_extended;
 pub mod mass;
+pub mod radar;
 pub mod ranging;
+pub mod smc;
+pub mod survey_link;
 pub mod twopoint;
 pub mod variation;
 

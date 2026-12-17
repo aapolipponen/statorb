@@ -8,18 +8,22 @@ use serde::{Deserialize, Serialize};
 use statorb_core::{Epoch, Frame, Mat6, Result, Vec3, Vec6};
 
 pub mod analytical;
+pub mod eop;
 pub mod ephemeris;
 pub mod observatory;
 pub mod spk;
 
 pub use analytical::{AnalyticalEphemeris, StandishTable};
+pub use eop::{EopRecord, EopTable};
 pub use ephemeris::{
-    compute_ephemeris, compute_ephemeris_barycentric, compute_ephemeris_iterative,
-    compute_ephemeris_iterative_batch, project_covariance_to_sky, sky_plane_jacobian,
+    apply_aberration, apply_solar_deflection, compute_ephemeris, compute_ephemeris_barycentric,
+    compute_ephemeris_iterative, compute_ephemeris_iterative_batch, project_covariance_to_sky,
+    sky_plane_jacobian, SUN_SCHWARZSCHILD_AU,
 };
 pub use observatory::{
-    observatory_geocentric_state, observatory_geocentric_state_dut1, observer_heliocentric_state,
-    ObservatoryCatalog,
+    observatory_geocentric_state, observatory_geocentric_state_dut1,
+    observatory_geocentric_state_eop, observer_heliocentric_state, observer_heliocentric_state_eop,
+    polar_motion_matrix, ObservatoryCatalog,
 };
 pub use spk::SpkEphemeris;
 

@@ -20,6 +20,7 @@ pub mod batch;
 pub mod bulirsch_stoer;
 pub mod forces;
 pub mod ias15;
+pub mod stt;
 pub mod twobody;
 
 #[cfg(test)]
@@ -28,14 +29,18 @@ pub(crate) mod test_util;
 pub use batch::{propagate_batch, propagate_batch_with_stm};
 pub use bulirsch_stoer::BulirschStoer;
 pub use forces::{
-    de440_asteroids_from_spk, AsteroidMassSpec, MassivePerturber, NBodyForceModel,
+    de440_asteroids_from_spk, AsteroidMassSpec, MassivePerturber, NBodyForceModel, NonGravModel,
     SpkAsteroidPerturber, TwoBodyForceModel, JPL_DE440_ASTEROIDS_16,
 };
 pub use ias15::GaussRadau15;
+pub use stt::{
+    evaluate_stt_deviation, propagate_with_stt, transport_gaussian_stt, NonlinearGaussianMoment,
+    SttResult,
+};
 pub use twobody::{stumpff, UniversalTwoBody};
 
 use serde::{Deserialize, Serialize};
-use statorb_core::{CartesianElements, Epoch, Mat6, Result, Vec3};
+use statorb_core::{CartesianElements, Epoch, Mat3, Mat6, Result, Vec3};
 use statorb_ephem::{Body, PlanetaryEphemeris};
 
 /// Configuration for N-body & non-gravitational force models.
@@ -46,6 +51,8 @@ pub struct ForceConfig {
     pub non_grav_a1: f64,
     pub non_grav_a2: f64,
     pub non_grav_a3: f64,
+    #[serde(default)]
+    pub non_grav_model: NonGravModel,
 }
 
 impl Default for ForceConfig {
@@ -56,6 +63,7 @@ impl Default for ForceConfig {
             non_grav_a1: 0.0,
             non_grav_a2: 0.0,
             non_grav_a3: 0.0,
+            non_grav_model: NonGravModel::CometaryMarsden,
         }
     }
 }
@@ -72,6 +80,19 @@ pub trait ForceModel: Send + Sync {
         pos: Vec3,
         vel: Vec3,
     ) -> Result<(Vec3, [[f64; 3]; 3], [[f64; 3]; 3])>;
+
+    /// Acceleration, state partials `(da/dr, da/dv)` as [`Mat3`], and 3x3 non-gravitational
+    /// parameter partials `da / d(A1, A2, A3)` (column `k` is `da / dA_{k+1}`).
+    #[allow(clippy::type_complexity)]
+    fn accel_and_param_partials(
+        &self,
+        epoch: Epoch,
+        pos: Vec3,
+        vel: Vec3,
+    ) -> Result<(Vec3, Mat3, Mat3, [[f64; 3]; 3])> {
+        let (a, dr, dv) = self.acceleration_and_partials(epoch, pos, vel)?;
+        Ok((a, Mat3(dr), Mat3(dv), [[0.0; 3]; 3]))
+    }
 }
 
 /// Close approach record detected during integration.

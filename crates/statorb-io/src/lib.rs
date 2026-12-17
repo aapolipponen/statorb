@@ -6,6 +6,7 @@
 
 pub mod ades;
 pub mod catalogs;
+pub mod eggl2020;
 pub mod gaia;
 pub mod mpc;
 mod util;
@@ -22,14 +23,19 @@ pub use catalogs::{
     parse_astorb, parse_astorb_file, parse_des_orbits, parse_des_orbits_file, parse_mpcorb,
     parse_mpcorb_file, parse_oorb_conf, parse_oorb_conf_file, write_des_orbits,
 };
-pub use gaia::{combine_gaia_covariances, parse_gaia_csv, parse_gaia_csv_file};
+pub use eggl2020::{ang2pix_nest, Eggl2020Bias, Eggl2020Table};
+pub use gaia::{
+    combine_gaia_covariances, parse_gaia_csv, parse_gaia_csv_file,
+    parse_gaia_csv_with_sun_barycentric,
+};
 pub use mpc::{
     pack_mpc_date, pack_mpc_designation, parse_mpc80, parse_mpc80_file, unpack_mpc_date,
     unpack_mpc_designation, write_mpc80,
 };
 pub use weighting::{
-    ang2pix_ring, apply_veres2017_weights, classify_star_catalog, veres2017_uncertainties,
-    HealpixBiasEntry, NoopDebiaser, StarCatalogClass, StarCatalogDebiaser, TableDebiaser,
+    ang2pix_ring, apply_eggl2020_debiasing, apply_eggl2020_debiasing_with_table,
+    apply_veres2017_weights, classify_star_catalog, veres2017_uncertainties, HealpixBiasEntry,
+    NoopDebiaser, StarCatalogClass, StarCatalogDebiaser, TableDebiaser,
 };
 
 /// Single optical/spacecraft astrometric observation.

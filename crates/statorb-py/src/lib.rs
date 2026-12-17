@@ -1,5 +1,6 @@
 //! PyO3 0.28 + numpy 0.28 native Python extension module `_statorb`.
 
+mod advanced;
 mod inversion;
 mod io_bind;
 mod prop_ephem;
@@ -35,8 +36,8 @@ use statorb_dynamics::{
     NBodyForceModel, Propagator, SpkAsteroidPerturber, UniversalTwoBody,
 };
 use statorb_ephem::{
-    observatory_geocentric_state, observer_heliocentric_state, AnalyticalEphemeris, Body,
-    ObservatoryCatalog, ObserverState, PlanetaryEphemeris, SpkEphemeris,
+    observatory_geocentric_state_eop, observer_heliocentric_state_eop, AnalyticalEphemeris, Body,
+    EopTable, ObservatoryCatalog, ObserverState, PlanetaryEphemeris, SpkEphemeris,
 };
 use statorb_io::ObservationSet;
 
@@ -360,11 +361,13 @@ pub(crate) fn mat6_to_pyarray<'py>(py: Python<'py>, m: Mat6) -> Bound<'py, PyArr
         .into_pyarray(py)
 }
 
-/// Build an `ObserverState` for each observation in an `ObservationSet` in `Frame::Equatorial`.
-pub(crate) fn build_observers_for_obs_set(
+/// Build an `ObserverState` for each observation in an `ObservationSet` in `Frame::Equatorial`,
+/// optionally applying an IERS [`EopTable`].
+pub(crate) fn build_observers_for_obs_set_eop(
     obs_set: &ObservationSet,
     ephem: &dyn PlanetaryEphemeris,
     catalog: &ObservatoryCatalog,
+    eop: Option<&EopTable>,
 ) -> statorb_core::Result<Vec<ObserverState>> {
     let mut out = Vec::with_capacity(obs_set.observations.len());
     for obs in &obs_set.observations {
@@ -393,11 +396,26 @@ pub(crate) fn build_observers_for_obs_set(
             }
         } else {
             let site = catalog.get(&obs.obs_code)?;
-            let st = observer_heliocentric_state(site, obs.epoch, ephem, Frame::Equatorial)?;
+            let st =
+                observer_heliocentric_state_eop(site, obs.epoch, ephem, Frame::Equatorial, eop)?;
             out.push(st);
         }
     }
     Ok(out)
+}
+
+/// Build an `ObserverState` for each observation in an `ObservationSet` in `Frame::Equatorial`.
+pub(crate) fn build_observers_for_obs_set(
+    obs_set: &ObservationSet,
+    ephem: &dyn PlanetaryEphemeris,
+    catalog: &ObservatoryCatalog,
+) -> statorb_core::Result<Vec<ObserverState>> {
+    build_observers_for_obs_set_eop(obs_set, ephem, catalog, None)
+}
+
+/// Resolve an optional Python `EphemerisContext` into its optional IERS [`EopTable`].
+pub(crate) fn resolve_eop(ctx: Option<&EphemerisContext>) -> Option<Arc<EopTable>> {
+    ctx.and_then(|c| c.eop.as_ref().map(Arc::clone))
 }
 
 /// Resolve an optional Python `EphemerisContext` into thread-safe `Arc` handles
@@ -435,6 +453,7 @@ pub struct EphemerisContext {
     pub(crate) include_asteroids: bool,
     pub(crate) asteroid_count: usize,
     pub(crate) catalog: Arc<ObservatoryCatalog>,
+    pub(crate) eop: Option<Arc<EopTable>>,
     pub(crate) spk_loaded: bool,
 }
 
@@ -447,6 +466,16 @@ fn load_catalog(obscode_path: Option<&std::path::Path>) -> PyResult<ObservatoryC
         }
     }
     Ok(cat)
+}
+
+fn load_eop(eop_path: Option<&std::path::Path>) -> PyResult<Option<Arc<EopTable>>> {
+    if let Some(path) = eop_path {
+        if !path.as_os_str().is_empty() {
+            let table = EopTable::from_finals2000a_file(path).map_err(to_py_err)?;
+            return Ok(Some(Arc::new(table)));
+        }
+    }
+    Ok(None)
 }
 
 /// Extract either a single SPK path (`str` / `Path`) or a sequence (`list` / `tuple`) of SPK paths.
@@ -471,15 +500,17 @@ fn extract_spk_paths(spk_path: &Bound<'_, PyAny>) -> PyResult<Vec<PathBuf>> {
 impl EphemerisContext {
     /// Construct a context backed by the built-in analytical planetary ephemeris.
     #[staticmethod]
-    #[pyo3(signature = (obscode_path=None))]
-    fn analytical(obscode_path: Option<PathBuf>) -> PyResult<Self> {
+    #[pyo3(signature = (obscode_path=None, eop_path=None))]
+    fn analytical(obscode_path: Option<PathBuf>, eop_path: Option<PathBuf>) -> PyResult<Self> {
         let cat = load_catalog(obscode_path.as_deref())?;
+        let eop = load_eop(eop_path.as_deref())?;
         Ok(Self {
             ephem: Arc::new(AnalyticalEphemeris::new()),
             spk: None,
             include_asteroids: false,
             asteroid_count: 0,
             catalog: Arc::new(cat),
+            eop,
             spk_loaded: false,
         })
     }
@@ -487,11 +518,12 @@ impl EphemerisContext {
     /// Construct a context backed by one or more NAIF/JPL binary SPK (`.bsp`) files
     /// (e.g. `de440s.bsp` or `[de440s.bsp, sb441-n16.bsp]`).
     #[staticmethod]
-    #[pyo3(signature = (spk_path, obscode_path=None, include_asteroids=true))]
+    #[pyo3(signature = (spk_path, obscode_path=None, include_asteroids=true, eop_path=None))]
     fn from_spk(
         spk_path: &Bound<'_, PyAny>,
         obscode_path: Option<PathBuf>,
         include_asteroids: bool,
+        eop_path: Option<PathBuf>,
     ) -> PyResult<Self> {
         let paths = extract_spk_paths(spk_path)?;
         let spk = Arc::new(SpkEphemeris::from_files(&paths).map_err(to_py_err)?);
@@ -502,12 +534,14 @@ impl EphemerisContext {
         };
         let ephem: Arc<dyn PlanetaryEphemeris> = Arc::clone(&spk) as Arc<dyn PlanetaryEphemeris>;
         let cat = load_catalog(obscode_path.as_deref())?;
+        let eop = load_eop(eop_path.as_deref())?;
         Ok(Self {
             ephem,
             spk: Some(spk),
             include_asteroids,
             asteroid_count,
             catalog: Arc::new(cat),
+            eop,
             spk_loaded: true,
         })
     }
@@ -547,8 +581,14 @@ impl EphemerisContext {
         let fr = parse_frame(frame)?;
         let epoch = Epoch::from_mjd(mjd, ts);
         let site = self.catalog.get(obs_code.trim()).map_err(to_py_err)?;
-        let obs =
-            observer_heliocentric_state(site, epoch, self.ephem.as_ref(), fr).map_err(to_py_err)?;
+        let obs = observer_heliocentric_state_eop(
+            site,
+            epoch,
+            self.ephem.as_ref(),
+            fr,
+            self.eop.as_deref(),
+        )
+        .map_err(to_py_err)?;
         let v = Vec6::from_pos_vel(obs.pos_helio, obs.vel_helio);
         Ok(v.0.to_vec().into_pyarray(py))
     }
@@ -567,8 +607,15 @@ impl EphemerisContext {
         let fr = parse_frame(frame)?;
         let epoch = Epoch::from_mjd(mjd, ts);
         let site = self.catalog.get(obs_code.trim()).map_err(to_py_err)?;
-        let v = observatory_geocentric_state(site, epoch, fr).map_err(to_py_err)?;
+        let v = observatory_geocentric_state_eop(site, epoch, fr, self.eop.as_deref())
+            .map_err(to_py_err)?;
         Ok(v.0.to_vec().into_pyarray(py))
+    }
+
+    /// True if an IERS Earth Orientation Parameter (`finals2000A`) table is loaded in this context.
+    #[getter]
+    fn has_eop(&self) -> bool {
+        self.eop.is_some()
     }
 
     /// True if this context was loaded from a JPL SPK/BSP file.
@@ -960,6 +1007,33 @@ fn _statorb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(apparent_magnitude_hg, m)?)?;
     m.add_function(wrap_pyfunction!(apparent_magnitude_hg1g2, m)?)?;
     m.add_function(wrap_pyfunction!(fit_hg_phase_curve, m)?)?;
+
+    // v0.2 Advanced Astrodynamics, Planetary Defense, Survey Linking, Bayesian SMC/HMC & Joint Mass
+    m.add_function(wrap_pyfunction!(
+        advanced::apply_eggl2020_debiasing_file,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(advanced::propagate_with_stt, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::transport_gaussian_stt, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::predict_radar, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        advanced::differential_correction_extended,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(advanced::find_bplane_encounters, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::valsecchi_circles, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::lov_impact_probability, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::ensemble_impact_probability, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::palermo_scale, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::torino_scale, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::impact_energy_megatons, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::heliolinc_link_tracklets, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::smc_orbit_inversion, m)?)?;
+    m.add_function(wrap_pyfunction!(advanced::hmc_orbit_sampler, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        advanced::estimate_joint_asteroid_masses,
+        m
+    )?)?;
 
     Ok(())
 }

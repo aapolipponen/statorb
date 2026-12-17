@@ -81,7 +81,7 @@ def _make_synthetic_obs(
 
 
 def test_version_and_cite(capsys: pytest.CaptureFixture[str]) -> None:
-    assert statorb.__version__ == "0.1.0"
+    assert statorb.__version__ == "0.2.0"
     bib = statorb.cite(print_bibtex=True)
     captured = capsys.readouterr().out
     assert "Granvik" in bib
@@ -609,7 +609,7 @@ def test_cli_subcommands(tmp_path) -> None:
         )
 
     res_info = run_cli("info")
-    assert "statorb 0.1.0" in res_info.stdout
+    assert f"statorb {statorb.__version__}" in res_info.stdout
 
     res_cite = run_cli("cite")
     assert "@article{granvik2009_openorb" in res_cite.stdout

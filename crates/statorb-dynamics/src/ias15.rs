@@ -140,7 +140,7 @@ pub(crate) fn integrate<F, O>(
 ) -> Result<()>
 where
     F: FnMut(f64, &[f64], &[f64], &mut [f64]) -> Result<()>,
-    O: FnMut(&StepView<'_>) -> Result<()>,
+    O: FnMut(&StepView<'_>) -> Result<bool>,
 {
     let n = x.len();
     if v.len() != n || !n.is_multiple_of(3) || n_err > n {
@@ -316,7 +316,7 @@ where
             continue;
         }
 
-        observer(&StepView {
+        let keep_going = observer(&StepView {
             t0: t + tc,
             dt,
             x0: x,
@@ -335,7 +335,7 @@ where
         }
         kahan_add(&mut t, &mut tc, dt);
         steps += 1;
-        if last {
+        if last || !keep_going {
             break;
         }
         if steps > settings.max_steps {
@@ -451,7 +451,7 @@ impl<'a> GaussRadau15<'a> {
         observer: O,
     ) -> Result<(CartesianElements, Mat6)>
     where
-        O: FnMut(&StepView<'_>) -> Result<()>,
+        O: FnMut(&StepView<'_>) -> Result<bool>,
     {
         let span = to.sub_days(from);
         let n = if stm { 21 } else { 3 };
@@ -512,6 +512,92 @@ impl<'a> GaussRadau15<'a> {
         Ok((out, phi))
     }
 
+    /// Simultaneously integrate the 6D Cartesian state, the 6x6 State Transition Matrix
+    /// `Phi = dX(to) / dX(from)`, and the 6x3 non-gravitational parameter sensitivity matrix
+    /// `S = dX(to) / d(A1, A2, A3)` using IAS15 on `3 * (1 + 6 + 3) = 30` coupled second-order
+    /// equations:
+    ///
+    /// `d^2(dr/dA_k)/dt^2 = (da/dr)(dr/dA_k) + (da/dv)(dv/dA_k) + da/dA_k`
+    ///
+    /// with zero initial sensitivity conditions at `from`.
+    pub fn propagate_with_augmented_stm(
+        &self,
+        state: &CartesianElements,
+        from: Epoch,
+        to: Epoch,
+    ) -> Result<(CartesianElements, Mat6, [[f64; 3]; 6])> {
+        let span = to.sub_days(from);
+        let mut x = vec![0.0; 30];
+        let mut v = vec![0.0; 30];
+        x[..3].copy_from_slice(&state.pos.0);
+        v[..3].copy_from_slice(&state.vel.0);
+        for col in 0..6 {
+            if col < 3 {
+                x[3 + 3 * col + col] = 1.0;
+            } else {
+                v[3 + 3 * col + (col - 3)] = 1.0;
+            }
+        }
+        // S(from) = 0 (already zero-initialized in x[21..30], v[21..30]).
+        let force = self.force;
+        let accel = |t: f64, xs: &[f64], vs: &[f64], out: &mut [f64]| -> Result<()> {
+            let epoch = from.add_days(t);
+            let r = Vec3::new(xs[0], xs[1], xs[2]);
+            let vv = Vec3::new(vs[0], vs[1], vs[2]);
+            let (acc, dr, dv, dp) = force.accel_and_param_partials(epoch, r, vv)?;
+            out[..3].copy_from_slice(&acc.0);
+            for col in 0..6 {
+                let o = 3 + 3 * col;
+                for i in 0..3 {
+                    out[o + i] = dr.0[i][0] * xs[o]
+                        + dr.0[i][1] * xs[o + 1]
+                        + dr.0[i][2] * xs[o + 2]
+                        + dv.0[i][0] * vs[o]
+                        + dv.0[i][1] * vs[o + 1]
+                        + dv.0[i][2] * vs[o + 2];
+                }
+            }
+            for k in 0..3 {
+                let o = 21 + 3 * k;
+                for i in 0..3 {
+                    out[o + i] = dr.0[i][0] * xs[o]
+                        + dr.0[i][1] * xs[o + 1]
+                        + dr.0[i][2] * xs[o + 2]
+                        + dv.0[i][0] * vs[o]
+                        + dv.0[i][1] * vs[o + 1]
+                        + dv.0[i][2] * vs[o + 2]
+                        + dp[i][k];
+                }
+            }
+            Ok(())
+        };
+        integrate(&self.settings(), span, &mut x, &mut v, 3, accel, |_| {
+            Ok(true)
+        })?;
+        let mut phi = Mat6::IDENTITY;
+        for col in 0..6 {
+            let o = 3 + 3 * col;
+            for i in 0..3 {
+                phi.0[i][col] = x[o + i];
+                phi.0[3 + i][col] = v[o + i];
+            }
+        }
+        let mut sens = [[0.0; 3]; 6];
+        for k in 0..3 {
+            let o = 21 + 3 * k;
+            for i in 0..3 {
+                sens[i][k] = x[o + i];
+                sens[3 + i][k] = v[o + i];
+            }
+        }
+        let out = CartesianElements::new(
+            Vec3::new(x[0], x[1], x[2]),
+            Vec3::new(v[0], v[1], v[2]),
+            state.frame,
+        );
+        Ok((out, phi, sens))
+    }
+
     /// Propagate and report close approaches to `bodies` (heliocentric positions from
     /// `ephem` in the state's frame) whose minimum distance is below `threshold_au`.
     ///
@@ -529,9 +615,57 @@ impl<'a> GaussRadau15<'a> {
         bodies: &[Body],
         threshold_au: f64,
     ) -> Result<(CartesianElements, Vec<CloseApproach>)> {
+        self.propagate_with_close_approaches_inner(
+            state,
+            from,
+            to,
+            ephem,
+            bodies,
+            threshold_au,
+            None,
+        )
+    }
+
+    /// Propagate and report close approaches to `bodies`, stopping immediately if the
+    /// trajectory enters the physical radius `stop_radius_au` of `stop_body` (recording
+    /// the exact surface-entry impact epoch and relative velocity).
+    #[allow(clippy::too_many_arguments)]
+    pub fn propagate_with_close_approaches_until_impact(
+        &self,
+        state: &CartesianElements,
+        from: Epoch,
+        to: Epoch,
+        ephem: &dyn PlanetaryEphemeris,
+        bodies: &[Body],
+        threshold_au: f64,
+        stop_body: Body,
+        stop_radius_au: f64,
+    ) -> Result<(CartesianElements, Vec<CloseApproach>)> {
+        self.propagate_with_close_approaches_inner(
+            state,
+            from,
+            to,
+            ephem,
+            bodies,
+            threshold_au,
+            Some((stop_body, stop_radius_au)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn propagate_with_close_approaches_inner(
+        &self,
+        state: &CartesianElements,
+        from: Epoch,
+        to: Epoch,
+        ephem: &dyn PlanetaryEphemeris,
+        bodies: &[Body],
+        threshold_au: f64,
+        stop_on_impact: Option<(Body, f64)>,
+    ) -> Result<(CartesianElements, Vec<CloseApproach>)> {
         let frame = state.frame;
         let mut found = Vec::new();
-        let observer = |sv: &StepView<'_>| -> Result<()> {
+        let observer = |sv: &StepView<'_>| -> Result<bool> {
             for &body in bodies {
                 let rel = |hh: f64| -> Result<(Vec3, Vec3)> {
                     let (r, v) = sv.pos_vel(0, hh);
@@ -549,19 +683,58 @@ impl<'a> GaussRadau15<'a> {
                 };
                 let mut samples = Vec::with_capacity(9);
                 for &hh in RADAU_NODES.iter().chain(std::iter::once(&1.0)) {
-                    samples.push((hh, s_of(hh)?));
+                    let (dr, dv) = rel(hh)?;
+                    samples.push((hh, dr.norm(), sgn * dr.dot(dv), dv.norm()));
                 }
+
+                // Check for physical surface entry on `stop_body` before scanning minima so
+                // direct impactors terminate immediately without traversing the planet's core.
+                if let Some((stop_body, stop_r)) = stop_on_impact {
+                    if body == stop_body && stop_r > 0.0 {
+                        if let Some(hit_idx) = samples.iter().position(|&(_, d, _, _)| d <= stop_r)
+                        {
+                            let (h_imp, d_imp, v_imp) = if hit_idx == 0 {
+                                let (h0, d0, _, v0) = samples[0];
+                                (h0, d0, v0)
+                            } else {
+                                // Bracketed surface entry in [h_lo, h_hi]: d(h_lo) > stop_r >= d(h_hi).
+                                let mut a = samples[hit_idx - 1].0;
+                                let mut b = samples[hit_idx].0;
+                                for _ in 0..52 {
+                                    if (b - a).abs() <= 1e-13 {
+                                        break;
+                                    }
+                                    let m = 0.5 * (a + b);
+                                    let dm = rel(m)?.0.norm();
+                                    if dm > stop_r {
+                                        a = m;
+                                    } else {
+                                        b = m;
+                                    }
+                                }
+                                let hm = 0.5 * (a + b);
+                                let (dr, dv) = rel(hm)?;
+                                (hm, dr.norm().min(stop_r), dv.norm())
+                            };
+                            found.push(CloseApproach {
+                                body,
+                                epoch: from.add_days(sv.t0 + h_imp * sv.dt),
+                                distance_au: d_imp,
+                                rel_vel_au_day: v_imp,
+                            });
+                            return Ok(false);
+                        }
+                    }
+                }
+
                 for w in samples.windows(2) {
-                    let ((h0, s0), (h1, s1)) = (w[0], w[1]);
+                    let ((h0, d0, s0, v0), (h1, d1, s1, _)) = (w[0], w[1]);
                     if !(s0 < 0.0 && s1 >= 0.0) {
                         continue;
                     }
                     // Quick reject: the minimum cannot be closer than the closest end minus
                     // the relative speed times the interval.
-                    let (d0, v0) = rel(h0)?;
-                    let (d1, _) = rel(h1)?;
-                    let lower =
-                        d0.norm().min(d1.norm()) - v0.norm() * 2.0 * ((h1 - h0) * sv.dt).abs();
+                    let lower = d0.min(d1) - v0 * 2.0 * ((h1 - h0) * sv.dt).abs();
                     if lower > threshold_au {
                         continue;
                     }
@@ -578,10 +751,15 @@ impl<'a> GaussRadau15<'a> {
                             distance_au: d,
                             rel_vel_au_day: dv.norm(),
                         });
+                        if let Some((stop_body, stop_r)) = stop_on_impact {
+                            if body == stop_body && stop_r > 0.0 && d <= stop_r {
+                                return Ok(false);
+                            }
+                        }
                     }
                 }
             }
-            Ok(())
+            Ok(true)
         };
         let (out, _) = self.run(state, from, to, false, observer)?;
         Ok((out, found))
@@ -730,7 +908,7 @@ impl Propagator for GaussRadau15<'_> {
         from: Epoch,
         to: Epoch,
     ) -> Result<CartesianElements> {
-        Ok(self.run(state, from, to, false, |_| Ok(()))?.0)
+        Ok(self.run(state, from, to, false, |_| Ok(true))?.0)
     }
 
     fn propagate_with_stm(
@@ -739,7 +917,7 @@ impl Propagator for GaussRadau15<'_> {
         from: Epoch,
         to: Epoch,
     ) -> Result<(CartesianElements, Mat6)> {
-        self.run(state, from, to, true, |_| Ok(()))
+        self.run(state, from, to, true, |_| Ok(true))
     }
 }
 
@@ -1017,5 +1195,88 @@ mod tests {
             .propagate_with_close_approaches(&s0, from, to, &eph, &[Body::Earth], 0.005)
             .unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn augmented_stm_matches_finite_differences_for_both_nongrav_models() {
+        use crate::NonGravModel;
+
+        let eph = CircularEphemeris::jupiter();
+        let from = Epoch::J2000;
+        let to = from.add_days(180.0);
+        let s0 = state(0.95, 0.25);
+
+        for (model, a0, step) in [
+            (
+                NonGravModel::CometaryMarsden,
+                [1.5e-8, -4.0e-9, 2.0e-10],
+                1e-10,
+            ),
+            (
+                NonGravModel::YarkovskyInverseR2,
+                [0.0, -4.6e-14, 0.0],
+                1e-11,
+            ),
+            (
+                NonGravModel::YarkovskyInverseR2,
+                [2.8e-10, -5.0e-11, 1.0e-11],
+                1e-11,
+            ),
+        ] {
+            let make_model = |a: [f64; 3]| {
+                let cfg = ForceConfig {
+                    perturbers: vec![Body::Jupiter],
+                    relativity: true,
+                    non_grav_a1: a[0],
+                    non_grav_a2: a[1],
+                    non_grav_a3: a[2],
+                    non_grav_model: model,
+                };
+                NBodyForceModel::new(&eph, cfg, Frame::Ecliptic)
+            };
+
+            let fm = make_model(a0);
+            let prop = GaussRadau15::new(&fm);
+            let (st_aug, phi_aug, sens) = prop.propagate_with_augmented_stm(&s0, from, to).unwrap();
+            let (st_std, phi_std) = prop.propagate_with_stm(&s0, from, to).unwrap();
+            assert!((st_aug.pos - st_std.pos).norm() < 1e-14);
+            assert!((st_aug.vel - st_std.vel).norm() < 1e-15);
+            assert!(block_rel_err(&phi_aug, &phi_std) < 1e-12);
+
+            for k in 0..3 {
+                let mut ap = a0;
+                let mut am = a0;
+                ap[k] += step;
+                am[k] -= step;
+                let fm_p = make_model(ap);
+                let fm_m = make_model(am);
+                let sp = GaussRadau15::new(&fm_p)
+                    .propagate_state(&s0, from, to)
+                    .unwrap();
+                let sm = GaussRadau15::new(&fm_m)
+                    .propagate_state(&s0, from, to)
+                    .unwrap();
+                let fd_r = (sp.pos - sm.pos) / (2.0 * step);
+                let fd_v = (sp.vel - sm.vel) / (2.0 * step);
+                let err_r = ((sens[0][k] - fd_r.x()).powi(2)
+                    + (sens[1][k] - fd_r.y()).powi(2)
+                    + (sens[2][k] - fd_r.z()).powi(2))
+                .sqrt();
+                let err_v = ((sens[3][k] - fd_v.x()).powi(2)
+                    + (sens[4][k] - fd_v.y()).powi(2)
+                    + (sens[5][k] - fd_v.z()).powi(2))
+                .sqrt();
+                let rel_r = err_r / fd_r.norm();
+                let rel_v = err_v / fd_v.norm();
+                assert!(
+                    rel_r < 1e-7,
+                    "{model:?} a0={a0:?} k={k} pos sensitivity rel err {rel_r:e}"
+                );
+                assert!(
+                    rel_v < 1e-7,
+                    "{model:?} a0={a0:?} k={k} vel sensitivity rel err {rel_v:e}"
+                );
+            }
+        }
     }
 }

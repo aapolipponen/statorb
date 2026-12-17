@@ -23,7 +23,7 @@
 //! ~10 m, is still neglected). Velocities are `omega x r` with the exact GAST rate and are
 //! accurate to well below 1 mm/s.
 
-use crate::{Body, Observatory, ObserverState, PlanetaryEphemeris};
+use crate::{Body, EopTable, Observatory, ObserverState, PlanetaryEphemeris};
 use statorb_core::constants::{
     ARCSEC_TO_RAD, DAY_SEC, EARTH_RADIUS_AU, JULIAN_CENTURY_DAYS, MJD_J2000, TWO_PI,
 };
@@ -242,6 +242,18 @@ pub fn celestial_to_true_of_date(mjd_tt: f64) -> Mat3 {
         .mul_mat(frame_bias_matrix())
 }
 
+/// Polar motion matrix mapping terrestrial ITRS coordinates to the Terrestrial Intermediate
+/// Reference System (TIRS): `r_TIRS = W * r_ITRS` (IERS Conventions 2010 Eq. 5.3, neglecting
+/// the tiny TIO locator `s'` ~ 47 µas/cy).
+///
+/// In `statorb_core::Mat3`'s passive/SOFA frame-rotation convention (`rot_x = R1`, `rot_y = R2`),
+/// `W = R2(xp) * R1(yp) = (R1(-yp) * R2(-xp))^T`, which matches the active rotation
+/// `R_x(-yp) * R_y(-xp)` to first order and maps the Celestial Intermediate Pole
+/// `(sin xp, -sin yp, ...)` in ITRS onto `+Z_TIRS`.
+pub fn polar_motion_matrix(xp_rad: f64, yp_rad: f64) -> Mat3 {
+    Mat3::rot_y(xp_rad).mul_mat(Mat3::rot_x(yp_rad))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Observatories
 // ---------------------------------------------------------------------------------------------
@@ -269,6 +281,28 @@ pub fn observatory_geocentric_state(obs: &Observatory, epoch: Epoch, frame: Fram
     observatory_geocentric_state_dut1(obs, epoch, frame, 0.0)
 }
 
+/// Map a TIRS station position vector (AU) to a geocentric state in the requested J2000 `frame`.
+fn terrestrial_tirs_to_geocentric(r_tirs: Vec3, epoch: Epoch, frame: Frame, dut1_sec: f64) -> Vec6 {
+    let mjd_tt = epoch.mjd_tt();
+    let mjd_ut1 = epoch.mjd_utc() + dut1_sec / DAY_SEC;
+    let gast = gast_iau2006(mjd_ut1, mjd_tt);
+    // GAST rate per TT day: ERA rate + GMST polynomial rate (UT1 and TT tick at the same rate here).
+    let t = centuries_tt(mjd_tt);
+    let poly_rate = (4_612.156_534 + 2.0 * 1.391_581_7 * t) * ARCSEC_TO_RAD / JULIAN_CENTURY_DAYS;
+    let omega = ERA_RATE_RAD_DAY + poly_rate;
+
+    // TIRS -> true of date (active rotation by +GAST about z).
+    let r_tod = Mat3::rot_z(gast).transpose().mul_vec(r_tirs);
+    let v_tod = Vec3::Z.cross(r_tod) * omega;
+    let m = celestial_to_true_of_date(mjd_tt).transpose();
+    let r = m.mul_vec(r_tod);
+    let v = m.mul_vec(v_tod);
+    Vec6::from_pos_vel(
+        Frame::rotate_vec3(r, Frame::Equatorial, frame),
+        Frame::rotate_vec3(v, Frame::Equatorial, frame),
+    )
+}
+
 /// Geocentric position (AU) and velocity (AU/day) of an Earth-fixed observatory in the J2000
 /// `frame` (`Equatorial` = GCRS/ICRF axes, `Ecliptic` = J2000 ecliptic), with
 /// `dut1_sec = UT1 - UTC` in seconds.
@@ -279,23 +313,38 @@ pub fn observatory_geocentric_state_dut1(
     dut1_sec: f64,
 ) -> Result<Vec6> {
     let r_ter = observatory_terrestrial_position(obs)?;
-    let mjd_tt = epoch.mjd_tt();
-    let mjd_ut1 = epoch.mjd_utc() + dut1_sec / DAY_SEC;
-    let gast = gast_iau2006(mjd_ut1, mjd_tt);
-    // GAST rate per TT day: ERA rate + GMST polynomial rate (UT1 and TT tick at the same rate here).
-    let t = centuries_tt(mjd_tt);
-    let poly_rate = (4_612.156_534 + 2.0 * 1.391_581_7 * t) * ARCSEC_TO_RAD / JULIAN_CENTURY_DAYS;
-    let omega = ERA_RATE_RAD_DAY + poly_rate;
+    Ok(terrestrial_tirs_to_geocentric(
+        r_ter, epoch, frame, dut1_sec,
+    ))
+}
 
-    // Terrestrial -> true of date (active rotation by +GAST about z).
-    let r_tod = Mat3::rot_z(gast).transpose().mul_vec(r_ter);
-    let v_tod = Vec3::Z.cross(r_tod) * omega;
-    let m = celestial_to_true_of_date(mjd_tt).transpose();
-    let r = m.mul_vec(r_tod);
-    let v = m.mul_vec(v_tod);
-    Ok(Vec6::from_pos_vel(
-        Frame::rotate_vec3(r, Frame::Equatorial, frame),
-        Frame::rotate_vec3(v, Frame::Equatorial, frame),
+/// Geocentric position (AU) and velocity (AU/day) of an Earth-fixed observatory in the J2000
+/// `frame` (`Equatorial` = GCRS/ICRF axes, `Ecliptic` = J2000 ecliptic), applying full IERS
+/// Earth Orientation Parameters (`DUT1` and polar motion `(x_p, y_p)`) when `eop` is provided.
+///
+/// When `eop` is `None` (or evaluates to zero `xp`, `yp`, `dut1`), matches
+/// [`observatory_geocentric_state`] bit-for-bit.
+pub fn observatory_geocentric_state_eop(
+    obs: &Observatory,
+    epoch: Epoch,
+    frame: Frame,
+    eop: Option<&EopTable>,
+) -> Result<Vec6> {
+    let Some(table) = eop else {
+        return observatory_geocentric_state(obs, epoch, frame);
+    };
+    let rec = table.evaluate(epoch.mjd_utc());
+    if rec.xp_arcsec == 0.0 && rec.yp_arcsec == 0.0 {
+        return observatory_geocentric_state_dut1(obs, epoch, frame, rec.dut1_sec);
+    }
+    let r_itrs = observatory_terrestrial_position(obs)?;
+    let r_tirs = polar_motion_matrix(rec.xp_arcsec * ARCSEC_TO_RAD, rec.yp_arcsec * ARCSEC_TO_RAD)
+        .mul_vec(r_itrs);
+    Ok(terrestrial_tirs_to_geocentric(
+        r_tirs,
+        epoch,
+        frame,
+        rec.dut1_sec,
     ))
 }
 
@@ -307,8 +356,20 @@ pub fn observer_heliocentric_state<E: PlanetaryEphemeris + ?Sized>(
     ephem: &E,
     frame: Frame,
 ) -> Result<ObserverState> {
+    observer_heliocentric_state_eop(obs, epoch, ephem, frame, None)
+}
+
+/// Heliocentric observer state: Earth heliocentric state from `ephem` plus the EOP-corrected
+/// topocentric offset of `obs` (applying `DUT1` and polar motion when `eop` is `Some`).
+pub fn observer_heliocentric_state_eop<E: PlanetaryEphemeris + ?Sized>(
+    obs: &Observatory,
+    epoch: Epoch,
+    ephem: &E,
+    frame: Frame,
+    eop: Option<&EopTable>,
+) -> Result<ObserverState> {
     let earth = ephem.body_state_heliocentric(Body::Earth, epoch, frame)?;
-    let topo = observatory_geocentric_state(obs, epoch, frame)?;
+    let topo = observatory_geocentric_state_eop(obs, epoch, frame, eop)?;
     let sun_bary_vel = ephem.sun_state_barycentric(epoch, frame)?.vel();
     Ok(ObserverState {
         epoch,
@@ -662,5 +723,98 @@ C51                           WISE\n\
         assert!((6_300.0..6_400.0).contains(&d_km), "{d_km}");
         assert_eq!(obs.frame, Frame::Ecliptic);
         assert_eq!(obs.epoch, ep);
+    }
+
+    #[test]
+    fn polar_motion_shifts_station_by_xp_times_earth_radius() {
+        let xp_arcsec = 0.3;
+        let xp_rad = xp_arcsec * ARCSEC_TO_RAD;
+        let yp_rad = 0.2 * ARCSEC_TO_RAD;
+        let w = polar_motion_matrix(xp_rad, yp_rad);
+
+        // Orthogonality check: W^T * W = I.
+        let wt_w = w.transpose().mul_mat(w);
+        for i in 0..3 {
+            for j in 0..3 {
+                let target = if i == j { 1.0 } else { 0.0 };
+                assert!((wt_w.0[i][j] - target).abs() < 1e-15);
+            }
+        }
+
+        // CIP in ITRS ≈ (xp, -yp, 1) must map to (0, 0, 1) in TIRS.
+        let cip_itrs = Vec3::new(
+            xp_rad.sin(),
+            -yp_rad.sin(),
+            (1.0 - xp_rad * xp_rad - yp_rad * yp_rad).sqrt(),
+        );
+        let cip_tirs = w.mul_vec(cip_itrs);
+        assert!(cip_tirs.x().abs() < 1e-11, "cip_tirs.x = {}", cip_tirs.x());
+        assert!(cip_tirs.y().abs() < 1e-11, "cip_tirs.y = {}", cip_tirs.y());
+        assert!((cip_tirs.z() - 1.0).abs() < 1e-11);
+
+        // Station at Greenwich equator (1, 0, 0) * R_E with xp = 0.3", yp = 0:
+        // shift should equal xp_rad * R_E (~9.28 m).
+        let eq_greenwich = Observatory {
+            code: "EQ0".into(),
+            lon_east_rad: 0.0,
+            rho_cos_phi: 1.0,
+            rho_sin_phi: 0.0,
+            name: "Equator Greenwich".into(),
+        };
+        let eop = EopTable::from_records(vec![crate::EopRecord {
+            mjd_utc: 60_000.0,
+            xp_arcsec,
+            yp_arcsec: 0.0,
+            dut1_sec: 0.0,
+        }])
+        .unwrap();
+        let ep = Epoch::from_mjd(60_000.0, TimeScale::Utc);
+        let s0 = observatory_geocentric_state(&eq_greenwich, ep, Frame::Equatorial).unwrap();
+        let s1 = observatory_geocentric_state_eop(&eq_greenwich, ep, Frame::Equatorial, Some(&eop))
+            .unwrap();
+
+        let shift_m = (s1.pos() - s0.pos()).norm() * AU_M;
+        let expected_m = xp_rad * EARTH_RADIUS_AU * AU_M;
+        assert!(
+            (shift_m - expected_m).abs() < 1e-5,
+            "polar motion shift {shift_m:.4} m vs expected {expected_m:.4} m"
+        );
+        assert!((9.0..10.0).contains(&shift_m), "shift_m = {shift_m}");
+
+        // Heliocentric EOP variant preserves the exact same shift.
+        let eph = crate::analytical::AnalyticalEphemeris::new();
+        let h0 = observer_heliocentric_state(&eq_greenwich, ep, &eph, Frame::Equatorial).unwrap();
+        let h1 =
+            observer_heliocentric_state_eop(&eq_greenwich, ep, &eph, Frame::Equatorial, Some(&eop))
+                .unwrap();
+        let h_shift_m = (h1.pos_helio - h0.pos_helio).norm() * AU_M;
+        assert!((h_shift_m - expected_m).abs() < 1e-4);
+    }
+
+    #[test]
+    fn zero_eop_matches_geocentric_state_bit_for_bit() {
+        let cat = ObservatoryCatalog::builtin();
+        let obs = cat.get("F51").unwrap();
+        let ep = Epoch::from_mjd(60_123.45, TimeScale::Utc);
+
+        let zero_table = EopTable::from_records(vec![crate::EopRecord {
+            mjd_utc: 60_000.0,
+            xp_arcsec: 0.0,
+            yp_arcsec: 0.0,
+            dut1_sec: 0.0,
+        }])
+        .unwrap();
+
+        for frame in [Frame::Equatorial, Frame::Ecliptic] {
+            let base = observatory_geocentric_state(obs, ep, frame).unwrap();
+            let none_eop = observatory_geocentric_state_eop(obs, ep, frame, None).unwrap();
+            let zero_eop =
+                observatory_geocentric_state_eop(obs, ep, frame, Some(&zero_table)).unwrap();
+
+            for i in 0..6 {
+                assert_eq!(base.0[i].to_bits(), none_eop.0[i].to_bits());
+                assert_eq!(base.0[i].to_bits(), zero_eop.0[i].to_bits());
+            }
+        }
     }
 }
