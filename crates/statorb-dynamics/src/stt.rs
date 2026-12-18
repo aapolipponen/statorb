@@ -421,6 +421,11 @@ fn accumulate_tensors(a: &mut Vec3, grad: &mut M3, tens: &mut T3, ak: Vec3, gk: 
 }
 
 /// Evaluate the 168-component STT variational RHS `dy/dt = f(t, y)`.
+///
+/// Returns the minimum relative perturber separation `min_k(|r - r_k| / max(|r|, 1e-3))`
+/// encountered at this epoch so the adaptive integrator can bound the irreducible IEEE-754
+/// floating-point cancellation floor of the `1 / d^7` gravitational tensor during ultra-close
+/// planetary or lunar flybys.
 fn eval_stt_rhs<E: PlanetaryEphemeris>(
     epoch: Epoch,
     frame: Frame,
@@ -428,9 +433,11 @@ fn eval_stt_rhs<E: PlanetaryEphemeris>(
     ephem: &E,
     ys: &[f64],
     dy: &mut [f64],
-) -> Result<()> {
+) -> Result<f64> {
     let r = Vec3::new(ys[0], ys[1], ys[2]);
     let v = Vec3::new(ys[3], ys[4], ys[5]);
+    let r_scale = r.norm().max(1e-3);
+    let mut d_min_rel = 1.0_f64;
 
     // dr/dt = v
     dy[0] = v.0[0];
@@ -446,6 +453,10 @@ fn eval_stt_rhs<E: PlanetaryEphemeris>(
             continue;
         }
         let rk = ephem.body_state_heliocentric(body, epoch, frame)?.pos();
+        let d_rel = (r - rk).norm() / r_scale;
+        if d_rel < d_min_rel {
+            d_min_rel = d_rel;
+        }
         let (ak, gk, tk) = third_body_accel_and_tensors(body.gm_au3_day2(), r, rk)?;
         accumulate_tensors(&mut a, &mut grad_r, &mut tens_r, ak, &gk, &tk);
         if body == Body::Earth {
@@ -573,7 +584,7 @@ fn eval_stt_rhs<E: PlanetaryEphemeris>(
         }
     }
 
-    Ok(())
+    Ok(d_min_rel)
 }
 
 /// Build physically scaled component error floors for the 168-component STT state.
@@ -599,8 +610,22 @@ fn build_error_scales(state0: &CartesianElements) -> [f64; TOTAL_DIM] {
     scale
 }
 
-/// Dimensionally scaled max-norm error over all 168 components.
-fn scaled_max_error(diff: &[f64], y0: &[f64], y1: &[f64], floor: &[f64], tol: f64) -> f64 {
+/// Dimensionally scaled max-norm error over all 168 components, respecting the
+/// irreducible IEEE-754 cancellation floor of the `1/d^3` gradient and `1/d^7`
+/// 2nd-order tensor when `d = r - r_k` is tiny compared to `|r|` during close flybys.
+fn scaled_max_error(
+    diff: &[f64],
+    y0: &[f64],
+    y1: &[f64],
+    floor: &[f64],
+    tol: f64,
+    d_min_rel: f64,
+) -> f64 {
+    let eps_d = (4.0 * f64::EPSILON / d_min_rel.max(1e-12)).min(1e-4);
+    let tol_state = tol.max(2.0 * eps_d);
+    let tol_stm = tol.max(6.0 * eps_d);
+    let tol_stt = tol.max(16.0 * eps_d);
+
     let mut worst = 0.0_f64;
     for i in 0..diff.len() {
         let d = diff[i].abs();
@@ -610,7 +635,14 @@ fn scaled_max_error(diff: &[f64], y0: &[f64], y1: &[f64], floor: &[f64], tol: f6
         if d == 0.0 {
             continue;
         }
-        let sc = tol * (floor[i] + y0[i].abs().max(y1[i].abs()));
+        let ti = if i < 6 {
+            tol_state
+        } else if i < 42 {
+            tol_stm
+        } else {
+            tol_stt
+        };
+        let sc = ti * (floor[i] + y0[i].abs().max(y1[i].abs()));
         worst = worst.max(d / sc);
     }
     worst
@@ -625,7 +657,7 @@ fn bs_integrate_stt<F>(
     mut deriv: F,
 ) -> Result<()>
 where
-    F: FnMut(f64, &[f64], &mut [f64]) -> Result<()>,
+    F: FnMut(f64, &[f64], &mut [f64]) -> Result<f64>,
 {
     if t_end == 0.0 {
         return Ok(());
@@ -680,7 +712,7 @@ where
         for i in 0..TOTAL_DIM {
             y0[i] = y[i] + yc[i];
         }
-        deriv(t, &y0, &mut f0)?;
+        let mut step_d_min_rel = deriv(t + tc, &y0, &mut f0)?;
 
         let mut accepted: Option<(usize, f64)> = None;
         let mut last_err = f64::INFINITY;
@@ -698,7 +730,10 @@ where
                 for i in 0..TOTAL_DIM {
                     ytmp[i] = y[i] + (yc[i] + zcur[i]);
                 }
-                deriv(t + (s as f64) * h, &ytmp, &mut ftmp)?;
+                let d_rel = deriv((t + (s as f64) * h) + tc, &ytmp, &mut ftmp)?;
+                if d_rel < step_d_min_rel {
+                    step_d_min_rel = d_rel;
+                }
                 for i in 0..TOTAL_DIM {
                     let znext = zprev[i] + 2.0 * h * ftmp[i];
                     zprev[i] = zcur[i];
@@ -708,7 +743,10 @@ where
             for i in 0..TOTAL_DIM {
                 ytmp[i] = y[i] + (yc[i] + zcur[i]);
             }
-            deriv(t + hstep, &ytmp, &mut ftmp)?;
+            let d_rel = deriv((t + hstep) + tc, &ytmp, &mut ftmp)?;
+            if d_rel < step_d_min_rel {
+                step_d_min_rel = d_rel;
+            }
             {
                 let row = &mut table[k][0];
                 for i in 0..TOTAL_DIM {
@@ -736,7 +774,7 @@ where
                     diff[i] = table[k][k][i] - table[k][k - 1][i];
                     ytmp[i] = y0[i] + table[k][k][i];
                 }
-                let err = scaled_max_error(&diff, &y0, &ytmp, floor, tol);
+                let err = scaled_max_error(&diff, &y0, &ytmp, floor, tol, step_d_min_rel);
                 if !err.is_finite() {
                     break;
                 }
@@ -762,7 +800,7 @@ where
                     0.25
                 };
                 hstep *= fac;
-                if hstep.abs() < 1e-14 * t_end.abs().max(1.0) {
+                if hstep.abs() < 1e-15 * t_end.abs().max(1.0) {
                     return Err(StatOrbError::ConvergenceFailure(
                         "stt: step size underflow".into(),
                     ));

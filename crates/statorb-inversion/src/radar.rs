@@ -15,7 +15,8 @@ use statorb_core::{CartesianElements, Epoch, Frame, Result, StatOrbError, Vec3};
 use statorb_dynamics::Propagator;
 use statorb_ephem::observatory::is_space_based;
 use statorb_ephem::{
-    observatory_geocentric_state, Body, Observatory, ObservatoryCatalog, PlanetaryEphemeris,
+    observatory_geocentric_state_eop, Body, EopTable, Observatory, ObservatoryCatalog,
+    PlanetaryEphemeris,
 };
 
 /// 1PN solar Shapiro delay coefficient `2 * GM_SUN / c^3` in days (PPN `gamma = 1`).
@@ -234,37 +235,78 @@ struct StationState {
     vel_bary: Vec3,
     pos_helio: Vec3,
     vel_helio: Vec3,
+    earth_vel_bary: Vec3,
+    earth_accel_bary: Vec3,
+    topo_pos: Vec3,
+    topo_vel: Vec3,
+}
+
+/// Topocentric relativistic proper-time offset `(TDB - TT)_topo = (v_earth_bary . r_topo) / c^2`
+/// in days (Moyer 2003, JPL Monograph 2, Eq. 2-26).
+#[inline]
+fn tdb_minus_tt_topo_days(s: &StationState) -> f64 {
+    s.earth_vel_bary.dot(s.topo_pos) * (INV_C_DAY_AU * INV_C_DAY_AU)
+}
+
+/// Time derivative `d(TDB - TT)_topo / dt = (v_earth_bary . v_topo + a_earth_bary . r_topo) / c^2`
+/// (dimensionless; Moyer 2003 Eq. 13-53). Captures the ~1.8 Hz X-band proper-time frequency
+/// difference between intercontinental bistatic stations (e.g. Goldstone -> Evpatoria).
+#[inline]
+fn tdb_minus_tt_topo_rate(s: &StationState) -> f64 {
+    (s.earth_vel_bary.dot(s.topo_vel) + s.earth_accel_bary.dot(s.topo_pos))
+        * (INV_C_DAY_AU * INV_C_DAY_AU)
 }
 
 fn station_state_eq<E: PlanetaryEphemeris + ?Sized>(
     obs: &Observatory,
     epoch: Epoch,
     ephem: &E,
+    eop: Option<&EopTable>,
 ) -> Result<StationState> {
     let earth = ephem.body_state_heliocentric(Body::Earth, epoch, Frame::Equatorial)?;
-    let topo = observatory_geocentric_state(obs, epoch, Frame::Equatorial)?;
+    let topo = observatory_geocentric_state_eop(obs, epoch, Frame::Equatorial, eop)?;
     // Refine topocentric velocity via 4-point Richardson derivative of station position
-    // so Earth precession/nutation and GAST equation-of-equinoxes rates are included exactly.
+    // so Earth precession/nutation, polar motion, and GAST equation-of-equinoxes rates are exact.
     let topo_vel = if obs.rho_cos_phi == 0.0 && obs.rho_sin_phi == 0.0 {
         Vec3::ZERO
     } else {
         let h = 2.0_f64.powi(-10);
-        let p1 = observatory_geocentric_state(obs, epoch.add_days(h), Frame::Equatorial)?.pos();
-        let m1 = observatory_geocentric_state(obs, epoch.add_days(-h), Frame::Equatorial)?.pos();
+        let p1 =
+            observatory_geocentric_state_eop(obs, epoch.add_days(h), Frame::Equatorial, eop)?.pos();
+        let m1 = observatory_geocentric_state_eop(obs, epoch.add_days(-h), Frame::Equatorial, eop)?
+            .pos();
         let p2 =
-            observatory_geocentric_state(obs, epoch.add_days(2.0 * h), Frame::Equatorial)?.pos();
-        let m2 =
-            observatory_geocentric_state(obs, epoch.add_days(-2.0 * h), Frame::Equatorial)?.pos();
+            observatory_geocentric_state_eop(obs, epoch.add_days(2.0 * h), Frame::Equatorial, eop)?
+                .pos();
+        let m2 = observatory_geocentric_state_eop(
+            obs,
+            epoch.add_days(-2.0 * h),
+            Frame::Equatorial,
+            eop,
+        )?
+        .pos();
         ((p1 - m1) * 8.0 - (p2 - m2)) / (12.0 * h)
     };
     let sun = ephem.sun_state_barycentric(epoch, Frame::Equatorial)?;
-    let pos_helio = earth.pos() + topo.pos();
+    let earth_pos_helio = earth.pos();
+    let re2 = earth_pos_helio.norm_sq();
+    let earth_accel_bary = if re2 > 1e-12 {
+        earth_pos_helio * (-GM_SUN / (re2 * re2.sqrt()))
+    } else {
+        Vec3::ZERO
+    };
+    let earth_vel_bary = sun.vel() + earth.vel();
+    let pos_helio = earth_pos_helio + topo.pos();
     let vel_helio = earth.vel() + topo_vel;
     Ok(StationState {
         pos_bary: sun.pos() + pos_helio,
         vel_bary: sun.vel() + vel_helio,
         pos_helio,
         vel_helio,
+        earth_vel_bary,
+        earth_accel_bary,
+        topo_pos: topo.pos(),
+        topo_vel,
     })
 }
 
@@ -346,9 +388,16 @@ fn eval_dtau_dt_rx(
     let dtau_down = (a1 - a2 + s_down_dot) / (1.0 + a1);
     let tb_dot = 1.0 - dtau_down;
     let dtau_up = ((b1 - b2) * tb_dot + s_up_dot) / (1.0 - b2);
-    Ok(dtau_down + dtau_up)
+    let dtau_coord = dtau_down + dtau_up;
+    // Transform coordinate-time rate d(tau_TDB)/dt_rx into proper-time rate d(tau_TT)/dt_rx
+    // (Moyer 2003 Eq. 13-53). Exact time derivative of the proper delay
+    // tau_proper = tau_coord - (TDB - TT)_topo(rx) + (TDB - TT)_topo(tx).
+    let dtau_proper =
+        dtau_coord - tdb_minus_tt_topo_rate(&rx) + tdb_minus_tt_topo_rate(&tx) * (1.0 - dtau_coord);
+    Ok(dtau_proper)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_radar_geometry<P, E>(
     state0: &CartesianElements,
     epoch0: Epoch,
@@ -356,6 +405,7 @@ pub(crate) fn solve_radar_geometry<P, E>(
     prop: &P,
     ephem: &E,
     catalog: &ObservatoryCatalog,
+    eop: Option<&EopTable>,
     need_tx_accel: bool,
 ) -> Result<RadarGeometry>
 where
@@ -376,7 +426,7 @@ where
     let tx_obs = resolve_radar_observatory(&obs.tx_code, catalog)?;
     let rx_obs = resolve_radar_observatory(&obs.rx_code, catalog)?;
     let t_rx = obs.epoch;
-    let rx = station_state_eq(&rx_obs, t_rx, ephem)?;
+    let rx = station_state_eq(&rx_obs, t_rx, ephem, eop)?;
     let r_rx_h = rx.pos_helio.norm();
 
     // 1. Downlink leg iteration: t_bounce = t_rx - tau_down.
@@ -433,7 +483,7 @@ where
     // 2. Uplink leg iteration: t_tx = t_bounce - tau_up.
     let r_t_h = r_t_helio.norm();
     let mut tau_up = tau_down;
-    let mut tx = station_state_eq(&tx_obs, t_bounce.add_days(-tau_up), ephem)?;
+    let mut tx = station_state_eq(&tx_obs, t_bounce.add_days(-tau_up), ephem, eop)?;
     let mut rho_up = 0.0;
     let mut u_up = Vec3::ZERO;
     let mut shapiro_up = 0.0;
@@ -442,12 +492,16 @@ where
     for _ in 0..MAX_LT_ITER {
         let t_tx = t_rx.add_days(-(tau_down + tau_up));
         let dt_sub = t_rx.sub_days(t_tx) - (tau_down + tau_up);
-        let tx_raw = station_state_eq(&tx_obs, t_tx, ephem)?;
+        let tx_raw = station_state_eq(&tx_obs, t_tx, ephem, eop)?;
         tx = StationState {
             pos_bary: tx_raw.pos_bary + tx_raw.vel_bary * dt_sub,
             vel_bary: tx_raw.vel_bary,
             pos_helio: tx_raw.pos_helio + tx_raw.vel_helio * dt_sub,
             vel_helio: tx_raw.vel_helio,
+            earth_vel_bary: tx_raw.earth_vel_bary,
+            earth_accel_bary: tx_raw.earth_accel_bary,
+            topo_pos: tx_raw.topo_pos + tx_raw.topo_vel * dt_sub,
+            topo_vel: tx_raw.topo_vel,
         };
         let rho_vec = r_t_bary - tx.pos_bary;
         rho_up = rho_vec.norm();
@@ -474,7 +528,9 @@ where
     let t_tx = t_bounce.add_days(-tau_up);
 
     let dtau_dt_rx = eval_dtau_dt_rx(r_t_helio, v_t_helio, r_t_bary, v_t_bary, rx, tx)?;
-    let delay_us = (tau_up + tau_down) * DAY_SEC * 1e6;
+    let tau_proper_days =
+        (tau_up + tau_down) - tdb_minus_tt_topo_days(&rx) + tdb_minus_tt_topo_days(&tx);
+    let delay_us = tau_proper_days * DAY_SEC * 1e6;
     let doppler_hz = -(obs.freq_mhz * 1e6) * dtau_dt_rx;
     let shapiro_us = (shapiro_up + shapiro_down) * DAY_SEC * 1e6;
     let value = match obs.kind {
@@ -484,8 +540,8 @@ where
 
     let tx_accel_bary = if need_tx_accel {
         let dt_a = 1e-4;
-        let tx_p = station_state_eq(&tx_obs, t_tx.add_days(dt_a), ephem)?;
-        let tx_m = station_state_eq(&tx_obs, t_tx.add_days(-dt_a), ephem)?;
+        let tx_p = station_state_eq(&tx_obs, t_tx.add_days(dt_a), ephem, eop)?;
+        let tx_m = station_state_eq(&tx_obs, t_tx.add_days(-dt_a), ephem, eop)?;
         (tx_p.vel_bary - tx_m.vel_bary) / (2.0 * dt_a)
     } else {
         Vec3::ZERO
@@ -553,7 +609,10 @@ impl RadarGeometry {
         let (dtau_down_dr, dtau_total_dr) = self.delay_partials_days_eq();
         let g_eq = match obs.kind {
             RadarMeasurementKind::DelayMicrosec => {
-                let g_r = dtau_total_dr * (DAY_SEC * 1e6);
+                // Exact partial of tau_proper = tau_coord - (TDB-TT)_topo(rx) + (TDB-TT)_topo(tx),
+                // since d(t_tx)/d(r_t) = -dtau_total_dr at fixed reception epoch t_rx.
+                let proper_scale = 1.0 - tdb_minus_tt_topo_rate(&self.tx);
+                let g_r = dtau_total_dr * (proper_scale * DAY_SEC * 1e6);
                 [g_r.x(), g_r.y(), g_r.z(), 0.0, 0.0, 0.0]
             }
             RadarMeasurementKind::DopplerHz => {
@@ -566,11 +625,16 @@ impl RadarGeometry {
                     let v_h = self.v_t_helio + dv + accel_t_eq * dt_b;
                     let r_b = self.sun_b_pos + self.sun_b_vel * dt_b + r_h;
                     let v_b = self.sun_b_vel + v_h;
+                    let topo_accel = self.tx_accel_bary - self.tx.earth_accel_bary;
                     let tx_shifted = StationState {
                         pos_bary: self.tx.pos_bary + self.tx.vel_bary * dt_tx,
                         vel_bary: self.tx.vel_bary + self.tx_accel_bary * dt_tx,
                         pos_helio: self.tx.pos_helio + self.tx.vel_helio * dt_tx,
                         vel_helio: self.tx.vel_helio + self.tx_accel_bary * dt_tx,
+                        earth_vel_bary: self.tx.earth_vel_bary + self.tx.earth_accel_bary * dt_tx,
+                        earth_accel_bary: self.tx.earth_accel_bary,
+                        topo_pos: self.tx.topo_pos + self.tx.topo_vel * dt_tx,
+                        topo_vel: self.tx.topo_vel + topo_accel * dt_tx,
                     };
                     let dtau_dt = eval_dtau_dt_rx(r_h, v_h, r_b, v_b, self.rx, tx_shifted)?;
                     Ok(-(obs.freq_mhz * 1e6) * dtau_dt)
@@ -603,8 +667,9 @@ impl RadarGeometry {
 }
 
 /// Predict a planetary radar observation (round-trip delay in microseconds and Doppler shift
-/// in Hz) with barycentric solar-reflex bounce geometry and 1PN solar Shapiro delay on both
-/// uplink and downlink legs.
+/// in Hz) with barycentric solar-reflex bounce geometry, 1PN solar Shapiro delay on both
+/// uplink and downlink legs, and topocentric relativistic proper-time clock correction
+/// (Moyer 2003).
 pub fn predict_radar_observation<P, E>(
     state0: &CartesianElements,
     epoch0: Epoch,
@@ -617,7 +682,25 @@ where
     P: Propagator + ?Sized,
     E: PlanetaryEphemeris + ?Sized,
 {
-    Ok(solve_radar_geometry(state0, epoch0, obs, prop, ephem, catalog, false)?.prediction)
+    predict_radar_observation_eop(state0, epoch0, obs, prop, ephem, catalog, None)
+}
+
+/// [`predict_radar_observation`] with optional IERS Earth Orientation Parameters (`DUT1` and
+/// polar motion) applied to both transmitting and receiving radar stations.
+pub fn predict_radar_observation_eop<P, E>(
+    state0: &CartesianElements,
+    epoch0: Epoch,
+    obs: &RadarObservation,
+    prop: &P,
+    ephem: &E,
+    catalog: &ObservatoryCatalog,
+    eop: Option<&EopTable>,
+) -> Result<RadarPrediction>
+where
+    P: Propagator + ?Sized,
+    E: PlanetaryEphemeris + ?Sized,
+{
+    Ok(solve_radar_geometry(state0, epoch0, obs, prop, ephem, catalog, eop, false)?.prediction)
 }
 
 #[cfg(test)]
@@ -708,7 +791,7 @@ mod tests {
             let mut o = obs.clone();
             o.epoch = epoch.add_days(offset);
             let p = predict_radar_observation(&state, epoch, &o, &prop, &ephem, &cat).unwrap();
-            p.tau_up_days + p.tau_down_days
+            p.delay_us / (DAY_SEC * 1e6)
         };
         let dtau_dt_fd = (8.0 * (delay_at(&obs_delay, dt) - delay_at(&obs_delay, -dt))
             - (delay_at(&obs_delay, 2.0 * dt) - delay_at(&obs_delay, -2.0 * dt)))
@@ -782,7 +865,7 @@ mod tests {
             o.epoch = epoch.add_days(off);
             let p = predict_radar_observation(&st_smooth, epoch, &o, &prop, &smooth_ephem, &cat)
                 .unwrap();
-            p.tau_up_days + p.tau_down_days
+            p.delay_us / (DAY_SEC * 1e6)
         };
         let dtau_x_fd = (8.0 * (delay_smooth(dt) - delay_smooth(-dt))
             - (delay_smooth(2.0 * dt) - delay_smooth(-2.0 * dt)))
@@ -836,8 +919,8 @@ mod tests {
                 rx_code: "253".into(),
                 active: true,
             };
-            let geom =
-                solve_radar_geometry(&state0, epoch0, &obs, &prop, &ephem, &cat, true).unwrap();
+            let geom = solve_radar_geometry(&state0, epoch0, &obs, &prop, &ephem, &cat, None, true)
+                .unwrap();
             let (st_b, phi) = prop
                 .propagate_with_stm(&state0, epoch0, geom.prediction.bounce_epoch)
                 .unwrap();
@@ -897,5 +980,75 @@ mod tests {
         }
         // Keep DEG_TO_RAD import used cleanly across tests if needed.
         let _ = DEG_TO_RAD;
+    }
+
+    #[test]
+    fn bistatic_gr_clock_shift_and_eop_consistency() {
+        // Intercontinental bistatic Goldstone (253) -> Evpatoria (255) at X-band (8510 MHz)
+        // must include the Moyer (2003) relativistic proper-time clock shift (~1-2 Hz) and
+        // maintain exact FD consistency d(delay_us)/dt_rx == -doppler_hz / f_tx.
+        let ephem = AnalyticalEphemeris::new();
+        let cat = builtin_radar_catalog();
+        let epoch = Epoch::from_mjd(49_883.312_5, TimeScale::Utc); // 1995-06-15 07:30 UTC
+        let state = neo_at_0p1_au(&ephem, epoch);
+        let force = TwoBodyForceModel { mu: GM_SUN };
+        let prop = GaussRadau15::new(&force);
+        let freq_mhz = 8510.0;
+
+        let obs = RadarObservation {
+            designation: "6489-BISTATIC".into(),
+            epoch,
+            kind: RadarMeasurementKind::DopplerHz,
+            value: 0.0,
+            sigma: 0.35,
+            freq_mhz,
+            tx_code: "253".into(),
+            rx_code: "255".into(),
+            active: true,
+        };
+        let pred = predict_radar_observation(&state, epoch, &obs, &prop, &ephem, &cat).unwrap();
+        let dt = 2.0_f64.powi(-11);
+        let delay_days_at = |off: f64| -> f64 {
+            let mut o = obs.clone();
+            o.epoch = epoch.add_days(off);
+            predict_radar_observation(&state, epoch, &o, &prop, &ephem, &cat)
+                .unwrap()
+                .delay_us
+                / (DAY_SEC * 1e6)
+        };
+        let dtau_fd = (8.0 * (delay_days_at(dt) - delay_days_at(-dt))
+            - (delay_days_at(2.0 * dt) - delay_days_at(-2.0 * dt)))
+            / (12.0 * dt);
+        let dop_fd = -(freq_mhz * 1e6) * dtau_fd;
+        assert!(
+            (pred.doppler_hz - dop_fd).abs() < 2e-3,
+            "intercontinental bistatic Doppler ({:.6}) vs FD ({:.6})",
+            pred.doppler_hz,
+            dop_fd
+        );
+        // Proper delay differs from raw coordinate light-time by the topocentric TDB-TT offset (~1-3 us).
+        let coord_us = (pred.tau_up_days + pred.tau_down_days) * DAY_SEC * 1e6;
+        assert!(
+            (pred.delay_us - coord_us).abs() > 0.1,
+            "expected nonzero bistatic proper-time delay shift, got {:.6} us",
+            pred.delay_us - coord_us
+        );
+
+        // Passing an EopTable with nonzero DUT1 must measurably shift the radar delay.
+        let eop = EopTable::from_records(vec![statorb_ephem::EopRecord {
+            mjd_utc: 49_883.0,
+            xp_arcsec: 0.256,
+            yp_arcsec: 0.441,
+            dut1_sec: 0.5,
+        }])
+        .unwrap();
+        let pred_eop =
+            predict_radar_observation_eop(&state, epoch, &obs, &prop, &ephem, &cat, Some(&eop))
+                .unwrap();
+        assert!(
+            (pred_eop.delay_us - pred.delay_us).abs() > 0.05,
+            "expected nonzero DUT1 radar delay shift, got {:.6} us",
+            pred_eop.delay_us - pred.delay_us
+        );
     }
 }

@@ -288,7 +288,7 @@ def test_predict_radar_delay_doppler_and_fd_consistency() -> None:
     p0 = predict_radar(neo_state, epoch0, obs_bi_0, dyn_model="2", frame="ecliptic", ctx=ctx)
     pp = predict_radar(neo_state, epoch0, obs_bi_p, dyn_model="2", frame="ecliptic", ctx=ctx)
     pm = predict_radar(neo_state, epoch0, obs_bi_m, dyn_model="2", frame="ecliptic", ctx=ctx)
-    dtau_dt_fd = ((pp["tau_up_days"] + pp["tau_down_days"]) - (pm["tau_up_days"] + pm["tau_down_days"])) / (2.0 * dt)
+    dtau_dt_fd = ((pp["delay_us"] - pm["delay_us"]) / (86400.0 * 1e6)) / (2.0 * dt)
     doppler_fd = -(2380.0e6) * dtau_dt_fd
     assert abs(p0["doppler_hz"] - doppler_fd) < 0.05
     assert p0["value"] == pytest.approx(p0["doppler_hz"])
@@ -440,9 +440,9 @@ def test_bplane_encounters_and_valsecchi_circles() -> None:
     assert enc["sigma_zeta_km"] > 0.0
     assert 0.0 <= enc["linear_impact_probability"] <= 1.0
 
-    # Verify right-handed orthonormal B-plane triad (S, T, R).
+    # Verify right-handed orthonormal Valsecchi (2003) B-plane triad (xi, eta, zeta) = (T, S, R).
     s_hat, t_hat, r_hat = enc["s_hat"], enc["t_hat"], enc["r_hat"]
-    np.testing.assert_allclose(np.cross(s_hat, t_hat), r_hat, atol=1e-12)
+    np.testing.assert_allclose(np.cross(t_hat, s_hat), r_hat, atol=1e-12)
     assert abs(float(np.linalg.norm(s_hat)) - 1.0) < 1e-12
     assert abs(float(np.dot(s_hat, t_hat))) < 1e-12
 

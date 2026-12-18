@@ -705,3 +705,47 @@ fn stt_matches_ias15_through_apophis_like_38000_km_earth_flyby() {
         "STT vs IAS15 STM rel err {worst_stm_rel:e}"
     );
 }
+
+#[test]
+fn stt_ultra_close_lunar_passage_does_not_underflow_at_default_tol() {
+    use statorb_core::constants::{AU_KM, DAY_SEC};
+    use statorb_dynamics::GaussRadau15;
+    use statorb_ephem::AnalyticalEphemeris;
+
+    let ephem = AnalyticalEphemeris::new();
+    let frame = Frame::Ecliptic;
+    let t_ca = Epoch::from_mjd(63_596.0, statorb_core::TimeScale::Tt);
+    let moon = ephem
+        .body_state_heliocentric(Body::Moon, t_ca, frame)
+        .unwrap();
+    let km = 1.0 / AU_KM;
+    let v_rel = 12.0 * DAY_SEC / AU_KM; // ~12 km/s lunar flyby (2024 YR4 regime)
+
+    let cfg = ForceConfig {
+        perturbers: vec![Body::Earth, Body::Moon, Body::Jupiter],
+        relativity: true,
+        ..ForceConfig::default()
+    };
+    let force = NBodyForceModel::new(&ephem, cfg.clone(), frame);
+    let ias = GaussRadau15::new(&force);
+
+    // 1,500 km lunar pericenter (d/r ~ 1e-5, where 1/d^7 IEEE-754 cancellation floor ~ 1e-9).
+    let peri = CartesianElements::new(
+        moon.pos() + Vec3::new(0.0, 0.0, 1_500.0 * km),
+        moon.vel() + Vec3::new(v_rel, 0.0, 0.0),
+        frame,
+    );
+    let t0 = t_ca.add_days(-10.0);
+    let t1 = t_ca.add_days(2.0);
+    let state0 = ias.propagate_state(&peri, t_ca, t0).unwrap();
+
+    // Must succeed cleanly at default tol = 1e-11 without step-size underflow.
+    let stt = propagate_with_stt(&state0, t0, t1, &cfg, &ephem, 1e-11).unwrap();
+    let ref_state = ias.propagate_state(&state0, t0, t1).unwrap();
+    let dr_km = (stt.state.pos - ref_state.pos).norm() * AU_KM;
+    assert!(
+        dr_km < 1.0,
+        "ultra-close lunar STT vs IAS15 diff = {dr_km:.3} km"
+    );
+    assert!(stt.stt[0][0][0].is_finite());
+}

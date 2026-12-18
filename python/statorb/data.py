@@ -45,7 +45,7 @@ MPC_OBS_API_URL: str = "https://data.minorplanetcenter.net/api/get-obs"
 JPL_RADAR_API_URL: str = "https://ssd-api.jpl.nasa.gov/sb_radar.api"
 JPL_HORIZONS_API_URL: str = "https://ssd.jpl.nasa.gov/api/horizons.api"
 
-_USER_AGENT: str = "statorb/0.2.0 (https://github.com/aapolipponen/statorb)"
+_USER_AGENT: str = "statorb/0.2.1 (https://github.com/aapolipponen/statorb)"
 _CHUNK_SIZE: int = 64 * 1024
 _JD_MJD_OFFSET: float = 2_400_000.5
 

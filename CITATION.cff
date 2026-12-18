@@ -1,9 +1,10 @@
 cff-version: 1.2.0
 message: "If you use this software in your research, please cite it along with the foundational statistical orbital inversion papers."
 title: "statorb: Modern Statistical & Bayesian Solar System Orbit Determination"
-version: 0.2.0
-date-released: 2026-12-17
+version: 0.2.1
+date-released: 2026-12-18
 license: MIT
+repository-code: "https://github.com/aapolipponen/statorb"
 authors:
   - family-names: Lipponen
     given-names: Aapo

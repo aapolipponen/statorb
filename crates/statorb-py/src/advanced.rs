@@ -41,10 +41,11 @@ use statorb_inversion::joint_mass::{
 };
 use statorb_inversion::lsq::LeastSquaresConfig;
 use statorb_inversion::lsq_extended::{
-    differential_correction_extended_with_asteroids as core_diff_corr_extended, ExtendedLsqConfig,
+    differential_correction_extended_with_asteroids_eop as core_diff_corr_extended,
+    ExtendedLsqConfig,
 };
 use statorb_inversion::radar::{
-    predict_radar_observation as core_predict_radar, RadarMeasurementKind, RadarObservation,
+    predict_radar_observation_eop as core_predict_radar, RadarMeasurementKind, RadarObservation,
 };
 use statorb_inversion::smc::{
     hmc_orbit_sampler as core_hmc_orbit_sampler, smc_orbit_inversion as core_smc_orbit_inversion,
@@ -818,6 +819,7 @@ pub(crate) fn predict_radar<'py>(
     let int_kind = parse_integrator(integrator)?;
     let fr = parse_frame(frame)?;
     let (ephem, cat, ast_spk) = resolve_context(ctx);
+    let eop = resolve_eop(ctx);
     let ep0 = Epoch::from_mjd(epoch0_mjd_tt, TimeScale::Tt);
     let cart0 = CartesianElements::from_vec6(Vec6(st0_arr), fr);
 
@@ -830,7 +832,17 @@ pub(crate) fn predict_radar<'py>(
                 fr,
                 ephem.as_ref(),
                 ast_spk.as_deref(),
-                |prop| core_predict_radar(&cart0, ep0, &obs, prop, ephem.as_ref(), cat.as_ref()),
+                |prop| {
+                    core_predict_radar(
+                        &cart0,
+                        ep0,
+                        &obs,
+                        prop,
+                        ephem.as_ref(),
+                        cat.as_ref(),
+                        eop.as_deref(),
+                    )
+                },
             )
         })
         .map_err(to_py_err)?;
@@ -974,6 +986,7 @@ pub(crate) fn differential_correction_extended<'py>(
                 &rad_vec,
                 ephem.as_ref(),
                 cat.as_ref(),
+                eop.as_deref(),
                 &force_cfg,
                 &ast_refs,
                 &ext_cfg,

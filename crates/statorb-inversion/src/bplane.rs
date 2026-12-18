@@ -14,23 +14,23 @@
 //! - Farnocchia, D., Eggl, S., Chodas, P. W., Giorgini, J. D., & Chesley, S. R. (2019),
 //!   *Planetary encounter analysis on the B-plane: a comprehensive formulation*, Icarus 324, 41–48.
 //!
-//! # Öpik B-plane Triad Sign Convention
+//! # Öpik / Valsecchi B-plane Triad Sign Convention
 //! For a hyperbolic planetocentric encounter with incoming asymptotic direction
-//! $\hat{\mathbf{S}} = \mathbf{v}_\infty / v_\infty$ and planet heliocentric velocity
-//! $\mathbf{v}_p$ (both in J2000 Ecliptic):
-//! - $\hat{\mathbf{S}} = \mathbf{v}_\infty / v_\infty$ (incoming asymptote; $\hat{\mathbf{S}} \cdot \mathbf{v}_{\text{ca}} > 0$).
-//! - $\hat{\mathbf{T}} = (\hat{\mathbf{S}} \times \mathbf{v}_p) / \|\hat{\mathbf{S}} \times \mathbf{v}_p\|$
-//!   (cross-track / MOID axis perpendicular to both $\hat{\mathbf{S}}$ and $\mathbf{v}_p$).
-//! - $\hat{\mathbf{R}} = \hat{\mathbf{S}} \times \hat{\mathbf{T}}$
+//! $\hat{\mathbf{S}} = \hat{\boldsymbol{\eta}} = \mathbf{v}_\infty / v_\infty$ and planet
+//! heliocentric velocity $\mathbf{v}_p$ (both in J2000 Ecliptic):
+//! - $\hat{\mathbf{T}} = \hat{\boldsymbol{\xi}} = (\mathbf{v}_p \times \hat{\mathbf{S}}) / \|\mathbf{v}_p \times \hat{\mathbf{S}}\|$
+//!   (cross-track / MOID axis perpendicular to both $\mathbf{v}_p$ and $\hat{\mathbf{S}}$).
+//! - $\hat{\mathbf{S}} = \hat{\boldsymbol{\eta}} = \mathbf{v}_\infty / v_\infty$
+//!   (incoming asymptote; $\hat{\mathbf{S}} \cdot \mathbf{v}_{\text{ca}} > 0$).
+//! - $\hat{\mathbf{R}} = \hat{\boldsymbol{\zeta}} = \hat{\mathbf{T}} \times \hat{\mathbf{S}}$
 //!   (timing / anti-velocity axis in the $(\hat{\mathbf{S}}, \mathbf{v}_p)$ plane, satisfying
 //!   $\hat{\mathbf{R}} \cdot (-\mathbf{v}_p) > 0$).
 //!
-//! Thus $(\hat{\mathbf{S}}, \hat{\mathbf{T}}, \hat{\mathbf{R}})$ is strictly right-handed
-//! orthonormal ($\hat{\mathbf{S}} \times \hat{\mathbf{T}} = \hat{\mathbf{R}}$), and the B-plane
-//! coordinates $\xi = \mathbf{B} \cdot \hat{\mathbf{T}}$ and $\zeta = \mathbf{B} \cdot \hat{\mathbf{R}}$
-//! follow the Valsecchi (2003) / Farnocchia (2019) timing convention where $\zeta > 0$
-//! corresponds to late arrival (passing behind the planet, increasing heliocentric semimajor axis)
-//! and $\zeta < 0$ corresponds to early arrival (passing ahead of the planet).
+//! Thus $(\hat{\boldsymbol{\xi}}, \hat{\boldsymbol{\eta}}, \hat{\boldsymbol{\zeta}}) = (\hat{\mathbf{T}}, \hat{\mathbf{S}}, \hat{\mathbf{R}})$
+//! is strictly right-handed orthonormal ($\hat{\mathbf{T}} \times \hat{\mathbf{S}} = \hat{\mathbf{R}}$),
+//! matching Valsecchi et al. (2003) and Farnocchia et al. (2019): $\xi = \mathbf{B} \cdot \hat{\mathbf{T}}$,
+//! $\zeta = \mathbf{B} \cdot \hat{\mathbf{R}}$, with $\zeta > 0$ corresponding to late arrival
+//! (passing behind the planet, increasing heliocentric semimajor axis) and $\zeta < 0$ to early arrival.
 
 use crate::variation::symmetric_eigen_6x6;
 use crate::OrbitEnsemble;
@@ -114,9 +114,9 @@ pub struct BPlaneEncounter {
     pub body_radius_km: f64,
     /// Unit incoming asymptote direction `S_hat = v_inf / |v_inf|` in J2000 Ecliptic.
     pub s_hat: Vec3,
-    /// Unit cross-track B-plane axis `T_hat = (S_hat x v_p) / |S_hat x v_p|` in J2000 Ecliptic.
+    /// Unit cross-track B-plane axis `T_hat = xi_hat = (v_p x S_hat) / |v_p x S_hat|` in J2000 Ecliptic.
     pub t_hat: Vec3,
-    /// Unit anti-velocity B-plane axis `R_hat = S_hat x T_hat` in J2000 Ecliptic.
+    /// Unit anti-velocity B-plane axis `R_hat = zeta_hat = T_hat x S_hat` in J2000 Ecliptic.
     pub r_hat: Vec3,
     /// 1-sigma uncertainty along `xi` (km); `0.0` if no covariance was provided.
     pub sigma_xi_km: f64,
@@ -675,13 +675,14 @@ fn evaluate_raw_bplane(
     let b_vec = s_hat.cross(h) / v_inf;
     let b_km = b_vec.norm();
 
-    // Öpik B-plane orthonormal triad (S_hat, T_hat, R_hat) in J2000 Ecliptic:
-    //   T_hat = (S_hat x v_p) / |S_hat x v_p|
-    //   R_hat = S_hat x T_hat  (points along -v_p projected onto the B-plane: R_hat . (-v_p) > 0)
-    let cross_sv = s_hat.cross(vp);
+    // Öpik / Valsecchi (2003) right-handed orthonormal triad (xi, eta, zeta) = (T_hat, S_hat, R_hat)
+    // in J2000 Ecliptic:
+    //   T_hat = (v_p x S_hat) / |v_p x S_hat|
+    //   R_hat = T_hat x S_hat  (points along -v_p projected onto the B-plane: R_hat . (-v_p) > 0)
+    let cross_vs = vp.cross(s_hat);
     let vp_norm = vp.norm();
-    let t_hat = if vp_norm > 0.0 && cross_sv.norm() > 1e-12 * vp_norm {
-        cross_sv.normalized()?
+    let t_hat = if vp_norm > 0.0 && cross_vs.norm() > 1e-12 * vp_norm {
+        cross_vs.normalized()?
     } else {
         // Fallback when S_hat is collinear with v_p (or v_p == 0): choose a deterministic orthogonal axis.
         let ref_axis = if s_hat.z().abs() < 0.9 {
@@ -689,9 +690,9 @@ fn evaluate_raw_bplane(
         } else {
             Vec3::X
         };
-        s_hat.cross(ref_axis).normalized()?
+        ref_axis.cross(s_hat).normalized()?
     };
-    let r_hat = s_hat.cross(t_hat).normalized()?;
+    let r_hat = t_hat.cross(s_hat).normalized()?;
 
     let xi_km = b_vec.dot(t_hat);
     let zeta_km = b_vec.dot(r_hat);
@@ -2373,14 +2374,18 @@ mod tests {
         );
         assert!((enc.xi_km.hypot(enc.zeta_km) - enc.b_km).abs() < 1e-10);
 
-        // Verify orthonormal right-handed triad (S, T, R) and sign conventions.
+        // Verify orthonormal right-handed Valsecchi (2003) triad (xi, eta, zeta) = (T, S, R).
         assert!((enc.s_hat.norm() - 1.0).abs() < 1e-14);
         assert!((enc.t_hat.norm() - 1.0).abs() < 1e-14);
         assert!((enc.r_hat.norm() - 1.0).abs() < 1e-14);
         assert!(enc.s_hat.dot(enc.t_hat).abs() < 1e-14);
         assert!(enc.s_hat.dot(enc.r_hat).abs() < 1e-14);
         assert!(enc.t_hat.dot(enc.r_hat).abs() < 1e-14);
-        assert!((enc.s_hat.cross(enc.t_hat) - enc.r_hat).norm() < 1e-14);
+        assert!((enc.t_hat.cross(enc.s_hat) - enc.r_hat).norm() < 1e-14);
+        assert!(
+            enc.t_hat.dot(vp.cross(enc.s_hat)) > 0.0,
+            "T_hat (xi_hat) must align with v_p x S_hat (Valsecchi 2003)"
+        );
         assert!(
             enc.s_hat.dot(rel_vel_au_day) > 0.0,
             "S_hat must be incoming"

@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "statorb-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "statorb-dynamics"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rayon",
  "serde",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "statorb-ephem"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "byteorder",
  "rayon",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "statorb-inversion"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rand",
  "rand_chacha",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "statorb-io"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "statorb-py"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "numpy",
  "pyo3",

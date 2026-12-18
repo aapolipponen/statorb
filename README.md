@@ -1,12 +1,12 @@
 # `statorb` — Modern Statistical & Bayesian Solar System Orbit Determination
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/aapolipponen/statorb/blob/main/LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org)
 
 **`statorb`** is a clean-room, MIT-licensed Rust and Python library for high-precision Solar System orbit propagation, topocentric & spacecraft ephemerides, astrometric orbit fitting, and Bayesian/statistical orbital inversion.
 
-Designed for the **Vera C. Rubin Observatory (LSST)**, **Gaia DR4**, and **NEO Surveyor** era, `statorb` pairs a 15th-order Gauss–Radau N-body integrator (**IAS15**), exact 1st-order variational STMs, and **2nd-order State Transition Tensors (STTs with Earth $`J_2`$)** with planetary radar & non-gravitational $`(A_1, A_2, A_3)`$ estimation, Öpik/Valsecchi B-plane impact monitoring, HelioLinC3D tracklet linking, and the full family of Bayesian orbit determination algorithms—**Statistical Ranging**, **Volume of Variation (VoV)**, **Virtual Observation MCMC (VOMCMC)**, **Tempered Sequential Monte Carlo (exact $`\log Z`$)**, **preconditioned HMC**, and **joint multi-perturber Gaia asteroid mass inversion**—all thread-safe, Rayon-parallelized, and exposed directly in Python with zero Fortran global state.
+Designed for the **Vera C. Rubin Observatory (LSST)**, **Gaia DR4**, and **NEO Surveyor** era, `statorb` pairs a 15th-order Gauss–Radau N-body integrator (**IAS15**), exact 1st-order variational STMs, and **2nd-order State Transition Tensors (STTs with Earth J₂)** with planetary radar (1PN Shapiro + Moyer 2003 proper-time clock corrections) & non-gravitational `(A₁, A₂, A₃)` estimation, Öpik/Valsecchi B-plane impact monitoring, HelioLinC3D tracklet linking, and the full family of Bayesian orbit determination algorithms—**Statistical Ranging**, **Volume of Variation (VoV)**, **Virtual Observation MCMC (VOMCMC)**, **Tempered Sequential Monte Carlo (exact log Z)**, **preconditioned HMC**, and **joint multi-perturber Gaia asteroid mass inversion**—all thread-safe, Rayon-parallelized, and exposed directly in Python with zero Fortran global state.
 
 ---
 
@@ -23,15 +23,15 @@ Legacy Fortran `oorb` / `pyoorb` established statistical ranging as the gold sta
 | **Zero-Global-State / Thread-Safe** | **Yes (immutable structs)** | No (Fortran globals) | Per-simulation | Per-instance |
 | **Native Multi-Core Parallelism** | **Rayon (GIL released)** | Single-threaded / MPI | External | OpenMP / External |
 | **Planetary Ephemerides** | **Native JPL SPK/BSP (DE440/441) + analytical fallback** | Custom `de430.dat` binary | JPL binary (`linux_p1550p2650`) | SPICE / DE440 |
-| **N-Body Integrator & Variational Tensors** | **IAS15 + Bulirsch–Stoer + 6×6 STM + 2nd-order STT (w/ Earth $`J_2`$)** | Bulirsch–Stoer / Radau15 | IAS15 + STM | IAS15 + STM |
-| **1PN GR, IERS EOP & Non-Gravs ($`A_1, A_2, A_3`$)** | **Yes (Marsden & Yarkovsky $`1/r^2`$ augmented STM + `finals2000A` EOP)** | Marsden only | Yes | Yes |
-| **Planetary Radar Delay/Doppler (w/ 1PN Shapiro)** | **Native (joint optical + radar `(6+k)` LM)** | No | External | Yes |
+| **N-Body Integrator & Variational Tensors** | **IAS15 + Bulirsch–Stoer + 6×6 STM + 2nd-order STT (w/ Earth J₂)** | Bulirsch–Stoer / Radau15 | IAS15 + STM | IAS15 + STM |
+| **1PN GR, IERS EOP & Non-Gravs (A₁, A₂, A₃)** | **Yes (Marsden & Yarkovsky 1/r² augmented STM + `finals2000A` EOP)** | Marsden only | Yes | Yes |
+| **Planetary Radar Delay/Doppler (1PN Shapiro + GR clock)** | **Native (joint optical + radar `(6+k)` LM)** | No | External | Yes |
 | **Öpik/Valsecchi B-Plane & Impact Probability** | **Linear 2D + 1D LOV + Ensemble + 2nd-order STT + Palermo/Torino** | Ranging only | No | B-plane |
 | **Correlated 2×2 RA/Dec Astrometry (Gaia DR3/DR4 & ADES)** | **Native (w/ Klioner GR deflection)** | No (uncorrelated) | External | Yes |
 | **ADES (PSV/XML), MPC-80, Gaia, MPCORB, AstOrb** | **Native Rust parsers + live MPC/JPL/Horizons/SPK fetchers** | MPC-80 / DES / `.orb` | External | ADES / MPC |
 | **Vereš (2017) & Eggl (2020) HEALPix Debiasing** | **Built-in (`NSIDE=64` `bias.dat`)** | External | External | Built-in |
 | **Survey-Scale Tracklet Linking** | **HelioLinC3D (spatial hash)** | Pairwise | No | No |
-| **Bayesian Ensembles & Exact Evidence ($`\log Z`$)** | **Statistical Ranging, VoV, VOMCMC, Tempered SMC ($`\log Z`$), HMC** | Ranging / VoV (CLI) | No | No |
+| **Bayesian Ensembles & Exact Evidence (log Z)** | **Statistical Ranging, VoV, VOMCMC, Tempered SMC (`log Z`), HMC** | Ranging / VoV (CLI) | No | No |
 | **Joint Multi-Perturber Asteroid Mass Inversion** | **Schur-complement joint LM + parallel profiled RAM MCMC** | Single-perturber (CLI) | No | No |
 | **Drop-in `pyoorb` Compatibility Shim** | **Yes (`statorb.compat.pyoorb`)** | Native | No | No |
 | **Installation** | **`pip install statorb`** | Conda / gfortran + f2py | `pip install assist` | CMake / `pip` |
@@ -194,7 +194,7 @@ print("95% credible interval for inclination (deg):", np.rad2deg(ens.credible_in
 
 ### 5. Levenberg–Marquardt Differential Correction (LSL) with Correlated Astrometry
 
-Handles full $`2 \times 2`$ $`(\alpha \cos\delta, \delta)`$ covariance blocks (essential for Gaia DR3/DR4 and ADES `rmsRA`/`rmsDec`/`rmsCorr`) plus iterative $`\sigma`$-clipping outlier rejection:
+Handles full 2×2 `(α cos δ, δ)` covariance blocks (essential for Gaia DR3/DR4 and ADES `rmsRA`/`rmsDec`/`rmsCorr`) plus iterative σ-clipping outlier rejection:
 
 ```python
 fit = statorb.FitResult.from_dict(
@@ -268,7 +268,7 @@ eph_out, err = oo.pyoorb.oorb_ephemeris_full(
 )
 ```
 
-See [docs/migration_from_pyoorb.md](docs/migration_from_pyoorb.md) for the complete column-by-column and CLI task mapping.
+See [docs/migration_from_pyoorb.md](https://github.com/aapolipponen/statorb/blob/main/docs/migration_from_pyoorb.md) for the complete column-by-column and CLI task mapping.
 
 ---
 
@@ -278,33 +278,33 @@ See [docs/migration_from_pyoorb.md](docs/migration_from_pyoorb.md) for the compl
 
 | Crate / Package | Responsibility |
 | :--- | :--- |
-| **`statorb-core`** | IAU 2012 / JPL DE440 constants; lossless `Epoch` & time-scale conversions (`UTC`, `UT1`, `TAI`, `TT`, `TDB`); J2000 Ecliptic $`\leftrightarrow`$ ICRF Equatorial rotations; all 6 orbital element parameterizations (`Cartesian`, `Cometary`, `Keplerian`, `Delaunay`, `Poincare`, `Equinoctial`) with exact $`6 \times 6`$ analytical Jacobians; forward-mode AD (`Dual<N>`, `Jet2<N>`); fixed-size `Vec3`/`Vec6`/`Mat3`/`Mat6` linear algebra; MOID, Tisserand, orbit classification, and $`H\text{--}G`$ / $`H\text{--}G_1\text{--}G_2`$ phase curves. |
-| **`statorb-ephem`** | Pure-Rust NAIF SPK/BSP (DAF Type 2 & 3) binary ephemeris reader plus built-in analytical planetary ephemerides; IERS `finals2000A` EOP (`UT1-UTC` + polar motion); MPC observatory catalog & Earth rotation (GMST/ERA); spacecraft observer vectors; iterative light-time, relativistic aberration, Klioner solar GR deflection, and sky-plane $`2 \times 2`$ covariance projection. |
-| **`statorb-dynamics`** | Stumpff universal-variable 2-body propagator with exact Goodyear STM; 15th-order Gauss–Radau (**IAS15**) & Bulirsch–Stoer adaptive N-body integrators with 42-component STM, 30-equation augmented non-grav STM, and 168-component **2nd-order STT** (including Earth $`J_2`$ & 1PN GR); Marsden & Yarkovsky $`1/r^2`$ non-gravs; and impact-stopping close-approach detection. |
+| **`statorb-core`** | IAU 2012 / JPL DE440 constants; lossless `Epoch` & time-scale conversions (`UTC`, `UT1`, `TAI`, `TT`, `TDB`); J2000 Ecliptic ↔ ICRF Equatorial rotations; all 6 orbital element parameterizations (`Cartesian`, `Cometary`, `Keplerian`, `Delaunay`, `Poincare`, `Equinoctial`) with exact 6×6 analytical Jacobians; forward-mode AD (`Dual<N>`, `Jet2<N>`); fixed-size `Vec3`/`Vec6`/`Mat3`/`Mat6` linear algebra; MOID, Tisserand, orbit classification, and `H–G` / `H–G₁–G₂` phase curves. |
+| **`statorb-ephem`** | Pure-Rust NAIF SPK/BSP (DAF Type 2 & 3) binary ephemeris reader plus built-in analytical planetary ephemerides; IERS `finals2000A` EOP (`UT1-UTC` + polar motion); MPC observatory catalog & Earth rotation (GMST/ERA); spacecraft observer vectors; iterative light-time, relativistic aberration, Klioner solar GR deflection, and sky-plane 2×2 covariance projection. |
+| **`statorb-dynamics`** | Stumpff universal-variable 2-body propagator with exact Goodyear STM; 15th-order Gauss–Radau (**IAS15**) & Bulirsch–Stoer adaptive N-body integrators with 42-component STM, 30-equation augmented non-grav STM, and 168-component **2nd-order STT** (including Earth J₂ & 1PN GR); Marsden & Yarkovsky `1/r²` non-gravs; and impact-stopping close-approach detection. |
 | **`statorb-io`** | Zero-copy parsers and writers for ADES (PSV & XML), MPC 80-column, Gaia DR3/DR4 (`gaiadr4.sso_observation` geocentric & correlated columns), DES, MPCORB, AstOrb, and OpenOrb `.orb`; built-in Vereš et al. (2017) weighting and full Eggl et al. (2020) `NSIDE=64` HEALPix star-catalog debiasing. |
-| **`statorb-inversion`** | Two-point BVP solvers (Izzo Lambert & Gauss); correlated optical + planetary radar (w/ 1PN Shapiro) + $`(A_1, A_2, A_3)`$ Levenberg–Marquardt differential correction with batch outlier rejection; Öpik/Valsecchi B-plane, LOV/ensemble impact probability, Palermo/Torino scales; HelioLinC3D tracklet linking; Rayon-parallel Statistical Ranging, VoV, VOMCMC, Tempered SMC (exact $`\log Z`$), preconditioned HMC, and joint multi-perturber Schur-complement + RAM MCMC asteroid mass inversion. |
+| **`statorb-inversion`** | Two-point BVP solvers (Izzo Lambert & Gauss); correlated optical + planetary radar (1PN Shapiro & Moyer 2003 GR clock corrections) + `(A₁, A₂, A₃)` Levenberg–Marquardt differential correction with batch outlier rejection; Öpik/Valsecchi B-plane, LOV/ensemble impact probability, Palermo/Torino scales; HelioLinC3D tracklet linking; Rayon-parallel Statistical Ranging, VoV, VOMCMC, Tempered SMC (exact `log Z`), preconditioned HMC, and joint multi-perturber Schur-complement + RAM MCMC asteroid mass inversion. |
 | **`statorb-py` + `python/statorb`** | PyO3 native extension (`statorb._statorb`), NumPy zero-copy array bindings, zero-dependency cached kernel/MPC/radar/Horizons fetcher (`statorb.data`), Typer CLI (`statorb`), and the drop-in `statorb.compat.pyoorb` shim. |
 
 ---
 
 ## Documentation
 
-- **[Mathematical & Algorithmic Reference (`docs/mathematics.md`)](docs/mathematics.md)** — Complete, self-contained LaTeX derivation of every reference frame, time scale, element Jacobian, propagator, relativistic ephemeris term, BVP solver, correlated least-squares estimator, Bayesian ranging prior, VoV/VOMCMC, and adaptive MCMC mass estimation algorithm.
-- **[Migration Guide from Legacy `oorb` & `pyoorb` (`docs/migration_from_pyoorb.md`)](docs/migration_from_pyoorb.md)** — Side-by-side transition from `pyoorb` arrays and legacy `oorb --task=...` invocations to both the 1-line compatibility shim and the native `statorb` API.
-- **[Verification & Validation Protocol (`docs/validation.md`)](docs/validation.md)** — Quantitative accuracy targets against JPL Horizons, ASSIST, and Fortran OpenOrb; Bayesian credible-region coverage calibration methodology; and reproducible benchmark instructions.
+- **[Mathematical & Algorithmic Reference (`docs/mathematics.md`)](https://github.com/aapolipponen/statorb/blob/main/docs/mathematics.md)** — Complete, self-contained LaTeX derivation of every reference frame, time scale, element Jacobian, propagator, relativistic ephemeris term, BVP solver, correlated least-squares estimator, Bayesian ranging prior, VoV/VOMCMC, and adaptive MCMC mass estimation algorithm.
+- **[Migration Guide from Legacy `oorb` & `pyoorb` (`docs/migration_from_pyoorb.md`)](https://github.com/aapolipponen/statorb/blob/main/docs/migration_from_pyoorb.md)** — Side-by-side transition from `pyoorb` arrays and legacy `oorb --task=...` invocations to both the 1-line compatibility shim and the native `statorb` API.
+- **[Verification & Validation Protocol (`docs/validation.md`)](https://github.com/aapolipponen/statorb/blob/main/docs/validation.md)** — Quantitative accuracy targets against JPL Horizons, ASSIST, and Fortran OpenOrb; Bayesian credible-region coverage calibration methodology; and reproducible benchmark instructions.
 
 ---
 
 ## Citation
 
-Machine-readable citation metadata is provided in [`CITATION.cff`](CITATION.cff). If you use `statorb` in published research, please cite `statorb` together with the foundational methodological papers relevant to the algorithms you employ:
+Machine-readable citation metadata is provided in [`CITATION.cff`](https://github.com/aapolipponen/statorb/blob/main/CITATION.cff). If you use `statorb` in published research, please cite `statorb` together with the foundational methodological papers relevant to the algorithms you employ:
 
 ```bibtex
 @software{lipponen2026statorb,
   author       = {Lipponen, Aapo},
   title        = {{statorb: Modern Statistical \& Bayesian Solar System Orbit Determination}},
   year         = {2026},
-  version      = {0.2.0},
+  version      = {0.2.1},
   license      = {MIT}
 }
 

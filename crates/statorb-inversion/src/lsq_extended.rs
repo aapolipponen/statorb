@@ -17,7 +17,7 @@ use statorb_dynamics::{
     ForceConfig, ForceModel, GaussRadau15, MassivePerturber, NBodyForceModel, NonGravModel,
     Propagator,
 };
-use statorb_ephem::{ObservatoryCatalog, ObserverState, PlanetaryEphemeris};
+use statorb_ephem::{EopTable, ObservatoryCatalog, ObserverState, PlanetaryEphemeris};
 use statorb_io::{Observation, ObservationSet};
 
 /// Configuration for [`differential_correction_extended`].
@@ -461,6 +461,7 @@ fn linearize_extended(
     rad_active: &[bool],
     ephem: &dyn PlanetaryEphemeris,
     catalog: &ObservatoryCatalog,
+    eop: Option<&EopTable>,
     base_force_config: &ForceConfig,
     asteroids: &[&dyn MassivePerturber],
     config: &ExtendedLsqConfig,
@@ -519,8 +520,16 @@ fn linearize_extended(
         .map(|(i, ro)| {
             let need_j = with_jacobian && rad_active[i];
             let node = &rad_nodes[i];
-            let geom =
-                solve_radar_geometry(&node.state, ro.epoch, ro, &prop, ephem, catalog, need_j)?;
+            let geom = solve_radar_geometry(
+                &node.state,
+                ro.epoch,
+                ro,
+                &prop,
+                ephem,
+                catalog,
+                eop,
+                need_j,
+            )?;
             let res = ro.value - geom.prediction.value;
             let norm_r = res / ro.sigma;
             let c2 = norm_r * norm_r;
@@ -752,6 +761,7 @@ fn lm_fit_extended(
     rad_active: &[bool],
     ephem: &dyn PlanetaryEphemeris,
     catalog: &ObservatoryCatalog,
+    eop: Option<&EopTable>,
     base_force_config: &ForceConfig,
     asteroids: &[&dyn MassivePerturber],
     config: &ExtendedLsqConfig,
@@ -772,6 +782,7 @@ fn lm_fit_extended(
         rad_active,
         ephem,
         catalog,
+        eop,
         base_force_config,
         asteroids,
         config,
@@ -816,6 +827,7 @@ fn lm_fit_extended(
                 rad_active,
                 ephem,
                 catalog,
+                eop,
                 base_force_config,
                 asteroids,
                 config,
@@ -854,6 +866,7 @@ fn lm_fit_extended(
                     rad_active,
                     ephem,
                     catalog,
+                    eop,
                     base_force_config,
                     asteroids,
                     config,
@@ -946,6 +959,37 @@ pub fn differential_correction_extended_with_asteroids(
     asteroids: &[&dyn MassivePerturber],
     config: &ExtendedLsqConfig,
 ) -> Result<ExtendedFitResult> {
+    differential_correction_extended_with_asteroids_eop(
+        initial_state,
+        epoch,
+        optical_obs,
+        optical_observers,
+        radar_obs,
+        ephem,
+        catalog,
+        None,
+        force_config,
+        asteroids,
+        config,
+    )
+}
+
+/// [`differential_correction_extended_with_asteroids`] with optional IERS Earth Orientation
+/// Parameters (`DUT1` and polar motion) applied to planetary radar station states.
+#[allow(clippy::too_many_arguments)]
+pub fn differential_correction_extended_with_asteroids_eop(
+    initial_state: &CartesianElements,
+    epoch: Epoch,
+    optical_obs: &ObservationSet,
+    optical_observers: &[ObserverState],
+    radar_obs: &[RadarObservation],
+    ephem: &dyn PlanetaryEphemeris,
+    catalog: &ObservatoryCatalog,
+    eop: Option<&EopTable>,
+    force_config: &ForceConfig,
+    asteroids: &[&dyn MassivePerturber],
+    config: &ExtendedLsqConfig,
+) -> Result<ExtendedFitResult> {
     differential_correction_extended_impl(
         initial_state,
         epoch,
@@ -954,6 +998,7 @@ pub fn differential_correction_extended_with_asteroids(
         radar_obs,
         ephem,
         catalog,
+        eop,
         force_config,
         asteroids,
         config,
@@ -970,6 +1015,7 @@ fn differential_correction_extended_impl(
     radar_obs: &[RadarObservation],
     ephem: &dyn PlanetaryEphemeris,
     catalog: &ObservatoryCatalog,
+    eop: Option<&EopTable>,
     force_config: &ForceConfig,
     asteroids: &[&dyn MassivePerturber],
     config: &ExtendedLsqConfig,
@@ -1059,6 +1105,7 @@ fn differential_correction_extended_impl(
             &rad_active,
             ephem,
             catalog,
+            eop,
             force_config,
             asteroids,
             config,
@@ -1086,6 +1133,7 @@ fn differential_correction_extended_impl(
             &rad_active,
             ephem,
             catalog,
+            eop,
             force_config,
             asteroids,
             config,
@@ -1155,6 +1203,7 @@ fn differential_correction_extended_impl(
         &rad_active,
         ephem,
         catalog,
+        eop,
         force_config,
         asteroids,
         config,
@@ -1824,6 +1873,7 @@ mod tests {
                 &radar_obs,
                 &ephem,
                 &catalog,
+                None,
                 &force,
                 &[],
                 &cfg,

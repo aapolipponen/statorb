@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "statorb"
-version = "0.2.0"
+version = "0.2.1"
 description = "Modern Rust-accelerated statistical and Bayesian Solar System orbit determination"
 readme = "README.md"
 requires-python = ">=3.10"
